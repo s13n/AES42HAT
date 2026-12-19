@@ -174,6 +174,13 @@ public:
         uint32_t sel:8;     //!< Up to 8 target selects
     };
 
+    /** Select the target and command for subsequent transfers.
+     * Unless `noins` is set, the instruction byte `cmd.ins` is sent first,
+     * followed by `cmd.dummy` dummy clocks; together they form a header of at
+     * most 16 bits, sent as one frame ahead of the data. Received data is
+     * ignored during the header.
+     * @return false if the parameters aren't supported.
+     */
     bool target(Parameters const &par, Handler *hdl);
     ptrdiff_t transfer(void *buf, size_t size, uint32_t speed=0);
 
@@ -198,6 +205,9 @@ private:
     lpc8::SPI::Intgr const &in_;
     Dma *dma_;
     Handler *hdl_;
+    lpc8::SPI::TXDATCTL hdrCtl_{};  //!< Header frame: data and control
+    lpc8::SPI::TXCTL dataCtl_{};    //!< Control for the data frames
+    uint8_t hdrBits_ = 0;           //!< Header length in bits, 0 if none
 };
 
 } // namespace

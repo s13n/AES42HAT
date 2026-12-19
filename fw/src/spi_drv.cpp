@@ -5,6 +5,7 @@
  * @{
  */
 module;
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include "hwreg.hpp"
@@ -15,6 +16,11 @@ using namespace lpc8::SPI;
 
 bool lpc865::Spi::target(Parameters const &par, Handler *hdl) {
     if (par.sel & 0xF0)
+        return false;
+    // The header (instruction and dummy clocks) is sent as one frame of up
+    // to 16 bits, e.g. the SRC4392's command byte and don't-care byte.
+    unsigned hdrBits = (par.noins ? 0u : 8u) + par.cmd.dummy;
+    if (hdrBits > 16)
         return false;
     hdl_ = hdl;
     auto &hw = *in_.registers;
@@ -28,6 +34,14 @@ bool lpc865::Spi::target(Parameters const &par, Handler *hdl) {
     txctl.RXIGNORE = !par.cmd.read;
     txctl.LEN = 7;  // 8 bit data length
     hw.TXCTL.set(txctl);
+    dataCtl_ = txctl;
+    hdrBits_ = hdrBits;
+    if (hdrBits) {
+        hdrCtl_ = std::bit_cast<TXDATCTL>(txctl);
+        hdrCtl_.TXDAT = (par.noins ? 0u : uint32_t(par.cmd.ins)) << par.cmd.dummy;
+        hdrCtl_.RXIGNORE = 1;           // nothing to receive during the header
+        hdrCtl_.LEN = hdrBits - 1;
+    }
     if (dma_) {
         Dma::Per tx{ .chan = in_.tx_req, .width=0, .dest=1 };
         if (!dma_->setup(tx, reinterpret_cast<uintptr_t>(&hw.TXDAT), this))
@@ -44,11 +58,20 @@ bool lpc865::Spi::target(Parameters const &par, Handler *hdl) {
 ptrdiff_t lpc865::Spi::transfer(void *buf, size_t size, uint32_t speed) {
     auto &hw = *in_.registers;
     auto stat = hw.STAT.get();
-    if (!stat.MSTIDLE)
+    if (!stat.MSTIDLE || size == 0)
         return -1;
+    while (hw.STAT.get().RXRDY)
+        (void)hw.RXDAT.val();   // drain stale receive data
     hw.STAT = stat;         // clear any interrupt there may be
+    bool read = !dataCtl_.RXIGNORE;
+    if (hdrBits_) {
+        hw.TXDATCTL = hdrCtl_;
+        // TXCTL also governs a frame still waiting in TXDAT, so the data
+        // phase settings may only be written once the header has left it.
+        while (!hw.STAT.get().TXRDY) {}
+    }
+    hw.TXCTL = dataCtl_;
     if (dma_) {
-        bool read = hw.TXCTL.get().RXIGNORE == 0;
         if (read) {
             Dma::Mem rx{ .chan = in_.rx_req, .inc=1, .setintA=1 };
             if (!dma_->start(rx, buf, size))
@@ -60,28 +83,29 @@ ptrdiff_t lpc865::Spi::transfer(void *buf, size_t size, uint32_t speed) {
         hw.INTENSET = INTENSET{ .SSDEN=1 };
         return 0;
     } else {
-        TXCTL txctl = hw.TXCTL.get();
-        auto dst = txctl.RXIGNORE ? nullptr : static_cast<uint8_t *>(buf);
+        auto dst = read ? static_cast<uint8_t *>(buf) : nullptr;
+        auto dend = dst ? dst + size : nullptr;
         auto src = static_cast<uint8_t const *>(buf);
         auto end = src + size;
-        STAT stat = hw.STAT.get();
-        hw.STAT.set(stat);      // clear some flags
-        while (src < end || (dst && dst < end)) {
+        while (src < end || dst < dend) {
             do stat = hw.STAT.get();
             while (!stat.RXRDY && !(src < end && stat.TXRDY));
-            if (dst && dst < end && stat.RXRDY) {
-                uint32_t d = hw.RXDAT.val();
-                *dst++ = uint8_t(d);
-            }
+            if (dst < dend && stat.RXRDY)
+                *dst++ = uint8_t(hw.RXDAT.val());
             if (src < end && stat.TXRDY) {
-                hw.TXDAT.set(*src++);
-                if (src == end) {
-                    txctl = hw.TXCTL.get();
-                    txctl.EOT = 1;
-                    hw.TXCTL.set(txctl);
+                if (src + 1 == end) {
+                    // EOT must accompany the last frame; setting it in TXCTL
+                    // afterwards comes too late when SCK is fast.
+                    auto last = std::bit_cast<TXDATCTL>(dataCtl_);
+                    last.TXDAT = *src++;
+                    last.EOT = 1;
+                    hw.TXDATCTL = last;
+                } else {
+                    hw.TXDAT.set(*src++);
                 }
             }
         }
+        while (!hw.STAT.get().MSTIDLE) {}   // frame complete, select deasserted
         if (hdl_)
             hdl_->post();
         return size;

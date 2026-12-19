@@ -8,6 +8,7 @@
 module;
 #include <cstddef>
 #include <cstdint>
+#include "hwreg.hpp"
 export module dma_drv;
 import nvic_drv;
 import utility;
@@ -74,7 +75,7 @@ public:
     bool start(Mem mem, void *buf, size_t size);
 
     ~Dma();
-    Dma(lpc8::SmartDMA::Intgr const &in, Parameters const &par);
+    Dma(lpc8::SmartDMA::Intgr const &in, Exception ex, Parameters const &par);
 
     void isr() override;
 

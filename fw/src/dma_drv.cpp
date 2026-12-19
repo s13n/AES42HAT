@@ -9,6 +9,7 @@ module;
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include "hwreg.hpp"
 module dma_drv;
 import lpc8.SmartDMA;
 
@@ -34,10 +35,14 @@ bool lpc865::Dma::start(Mem mem, void *buf, size_t size) {
     auto &desc = par_.descs[mem.chan];
     auto &chan = hw.CHANNEL[mem.chan];
     auto per = std::bit_cast<Per>(desc.xfer);
+    // The descriptor holds the address of the last element, not the end.
+    uint32_t count = uint32_t(size << per.width);           // as in XFERCOUNT
+    uint32_t step = mem.inc ? (1u << per.width) << (mem.inc - 1) : 0u;
+    uintptr_t last = reinterpret_cast<uintptr_t>(buf) + (count - 1) * step;
     if (per.dest)
-        desc.src = reinterpret_cast<uintptr_t>(buf) + size;
+        desc.src = last;
     else
-        desc.dst = reinterpret_cast<uintptr_t>(buf) + size;
+        desc.dst = last;
     uint32_t mask = 1u << mem.chan;
     hw.ENABLECLR0 = mask;
     chan.CFG = {
@@ -67,7 +72,7 @@ lpc865::Dma::~Dma() {
     hw.CTRL.set(0);     // disable
 }
 
-lpc865::Dma::Dma(Intgr const &in, Parameters const &par)
+lpc865::Dma::Dma(Intgr const &in, Exception ex, Parameters const &par)
     : in_{in}
     , par_{par}
 {
@@ -79,6 +84,7 @@ lpc865::Dma::Dma(Intgr const &in, Parameters const &par)
     assert(srambase % 512 == 0);
     hw.SRAMBASE.set(srambase);
     hw.CTRL = CTRL{ .ENABLE=1 };
+    insert(ex);
 }
 
 void lpc865::Dma::isr() {

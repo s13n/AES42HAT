@@ -189,7 +189,7 @@ static lpc865::Dma::Parameters const p_dma = {
 // frequency that sysinit() in startup.cpp configures.
 constexpr uint32_t froFrequency = 60000000;
 static clocktree::ClockTree<Clocks> clktree{ Clocks::State{ .stateFRO = froFrequency } };
-static Dma dma{ i_DMA0, p_dma };            // DMA controller driver
+static Dma dma{ i_DMA0, nvicException(Connection::DMA0_DMA), p_dma };  // DMA controller driver
 static Usart usart0{ i_USART0 };            // Host communication USART
 static Usart usart1{ i_USART1 };            // Console mode receive USART (RX only)
 static Usart usart2{ i_USART2 };            // Mode 3 remote control USART (TX only)
