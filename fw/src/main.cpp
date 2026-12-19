@@ -2,6 +2,11 @@
  * main function for the AES42HAT
  */
 
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <string_view>
+
 import dma_drv;
 import ftm_drv;
 import i2c_tgt_drv;
@@ -15,18 +20,9 @@ import clkmgr;
 import channel;
 import lpc8.LPC865;
 import lpc8.LPC86x;
-#include <cstddef>
-#include <cstdint>
-#include <iterator>
-#include <string_view>
-#include <type_traits>
 
 using namespace lpc865;
 using namespace lpc8;
-
-// The chip module exports hwreg::Connection by a using-declaration, but with
-// GCC 14 the name doesn't reach importers; the type does, via c_NVIC.
-using Connection = std::remove_cvref_t<decltype(c_NVIC[0])>;
 
 void connectionNotRoutedToNvic();   // deliberately not constexpr, see below
 
