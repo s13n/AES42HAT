@@ -56,6 +56,7 @@ target_sources(aes42hat PUBLIC
         src4392_drv.cppm
         channel.cppm
         clkmgr.cppm
+        srcbus.cppm
 )
 
 target_sources(aes42hat PUBLIC
@@ -69,6 +70,7 @@ target_sources(aes42hat PUBLIC
     pint_drv.cpp
     spi_drv.cpp
     spi_queue.cpp
+    srcbus.cpp
     src4392_drv.cpp 
     usart_drv.cpp
     wkt_drv.cpp

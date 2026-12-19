@@ -23,7 +23,7 @@ export namespace lpc865 {
  * features can be supported:
  * - Multiple target selects.
  */
-class Spi : public arm::Interrupt, public Handler {
+class Spi : public arm::Interrupt, public Handler, public Dma::Client {
 public:
     /** Bus type. Starting with SPI in the 1980s, additional variants for higher
      * bandwidth have been devised over and above what basic SPI offers. SPI
@@ -200,6 +200,7 @@ public:
 
     void act() override;
     void isr() override;
+    void dmaDone(unsigned) override { post(); }
 
 private:
     lpc8::SPI::Intgr const &in_;

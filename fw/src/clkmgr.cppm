@@ -8,12 +8,12 @@
 
 module;
 #include <cstdint>
-#include "coroutine.hpp"
 export module clkmgr;
 import handler;
 import nvic_drv;
 import pint_drv;
 import channel;
+import srcbus;
 
 /** Clock Manager.
  *
@@ -48,20 +48,19 @@ import channel;
  * the modulus must be increased, and if it occurs too early it must be
  * decreased. Once the right position is obtained, the modulus is set to its
  * nominal value and left there.
+ *
+ * Each BLS pulse requests the transmit block sequence for all four channels.
  */
-export class Clkmgr : public Handler, public arm::Interrupt {
+export class Clkmgr : public arm::Interrupt {
 public:
-    void act() override;
-
     void isr() override;
 
-    Clkmgr(lpc865::Pint &pint, Channel *channels, uint8_t irq);
+    Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq);
 
 private:
-    Coroutine<int8_t> coro_;
     uint8_t irq_;
     lpc865::Pint &pint_;
-    Channel *channels_;
+    SrcBus &bus_;
 };
 
 
@@ -74,7 +73,6 @@ public:
     void act() override;
 
 private:
-    Coroutine<int8_t> coro_;
     Channel *channels_;
 };
 

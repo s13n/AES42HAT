@@ -10,28 +10,12 @@ module;
 #include <cstdint>
 #include <span>
 module src4392_drv;
-import spi_drv;
 import ti.SRC4392;
 
 
 namespace src4392 {
 
-Src4392::Src4392(ti::SRC4392::Intgr const &in, Handler *hdl)
-    : entry_{
-        .par = {
-            .cmd = {
-                .pu = lpc865::Spi::pu1S1S1S,
-                .maxHz = lpc865::Spi::mHz33,
-                .write = 1,
-                .dummy = 8
-            },
-            .type = lpc865::Spi::spiMode0,
-            .sel = 1U << in.addr
-        },
-        .buf = nullptr,
-        .size = 0,
-        .hdl = hdl
-    }
+Src4392::Src4392(ti::SRC4392::Intgr const &)
 {
 }
 
@@ -74,14 +58,6 @@ uint64_t Src4392::update(std::span<std::byte const> buf, std::span<std::byte> in
         internal[i] = buf[i];
     }
     return res;
-}
-
-void Src4392::rdwr(lpc865::SpiQueue &spiq, std::span<std::byte> buf, uint8_t reg) {
-    entry_.buf = buf.data();
-    entry_.size = buf.size();
-    entry_.par.cmd.read = reg >> 7;
-    entry_.par.cmd.ins = reg;
-    spiq.enqueue(entry_);
 }
 
 } //!@} namespace

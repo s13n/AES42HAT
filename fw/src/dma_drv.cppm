@@ -53,6 +53,17 @@ public:
         Descriptor *descs;      //!< Pointer to array of descriptors
     };
 
+    /** Receiver of completion notifications.
+     * dmaDone() is called in interrupt context when a descriptor with
+     * SETINTA or SETINTB set has been exhausted on the given channel.
+     */
+    class Client {
+    protected:
+        ~Client() =default;
+    public:
+        virtual void dmaDone(unsigned chan) =0;
+    };
+
     /** Set up a peripheral transfer on the given channel.
      * The transfer details are given in the descriptor chain pointed to by parameter desc.
      * The transfer starts immediately, controlled by the selected handshaking method.
@@ -62,7 +73,19 @@ public:
      * @param hdl Optional handler to call on transfer termination
      * @return true if channel is ready to use. false if channel is unavailable or configuration is wrong.
      */
-    bool setup(Per per, uintptr_t addr, Handler *hdl);
+    bool setup(Per per, uintptr_t addr, Client *client);
+
+    /** Attach a completion client to a channel (nullptr to detach). */
+    void attach(unsigned chan, Client *client);
+
+    /** Start a prepared chain of linked descriptors on a channel.
+     * The first descriptor's `xfer` holds the channel's XFERCFG value, its
+     * `link` the next descriptor (RELOAD set) or nothing. All descriptors hold
+     * end addresses, i.e. the address of the last element transferred. The
+     * channel is paced by its peripheral request.
+     * @param irq Enable the channel's interrupt (completion via dmaDone()).
+     */
+    bool startChain(unsigned chan, Descriptor const &first, bool irq);
 
     /** Start a peripheral transfer on the given channel.
      * The transfer details are given in the descriptor chain pointed to by parameter desc.
@@ -82,6 +105,7 @@ public:
 private:
     lpc8::SmartDMA::Intgr const &in_;     //!< Integration parameters
     Parameters const &par_;
+    Client *clients_[16] = {};          //!< Completion clients per channel
 };
 
 } //!@} namespace

@@ -187,12 +187,17 @@ per channel, set and cleared by the host, which allows consistent reads across
 several I2C transactions) or implicit (for the duration of an I2C transaction to
 the channel's address); this is yet to be decided.
 
+The implementation (module `srcbus`, used by `Channel` and `Clkmgr`) currently
+suspends implicitly, for the duration of an I2C transaction to the channel.
+
+Each receive sequence starts by reading the receiver status registers
+0x13..0x15. This also clears the receive interrupt (RBTI, configured level
+active): the INT pin is released, so the level sensitive pin interrupt, which is
+disabled while the sequence runs and re-enabled at its completion, fires once per
+block (verified on the target: 250 receive sequences per second at 48 kHz).
+
 Open points:
 
-- Whether the receive interrupt (RBTI, configured level active) is cleared only
-  by reading status register 0x14, and how this interacts with the level
-  sensitive pin interrupt and with FTM0 time stamping, which needs one edge per
-  block.
 - Whether the DMA could be triggered directly by the block triggers. This would
   conflict with the arbitration, so for now the CPU starts each sequence.
 - RAM: 8 kB in total. Descriptor chains can be shared between chips and patched

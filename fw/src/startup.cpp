@@ -154,6 +154,15 @@ void _exit(int status) {
     while(1);   // _exit doesn't return
 }
 
+/** Failed assertion: stop at a breakpoint, so that a debugger shows the place.
+ * Replaces newlib's version, which formats a message via fiprintf and thereby
+ * pulls in stdio and malloc, costing some 3 kB of RAM.
+ */
+__attribute__((noreturn)) void __assert_func(char const *file, int line, char const *func, char const *expr) {
+    asm volatile ("bkpt #0");
+    while (1);
+}
+
 void _init(void) {}
 void _fini(void) {}
 

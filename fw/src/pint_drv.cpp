@@ -18,6 +18,11 @@ void lpc865::Pint::attach(unsigned num, uint8_t mode, arm::Interrupt &intr) {
     enable(num, mode);
 }
 
+void lpc865::Pint::clear(unsigned num) {
+    auto &hw = *in_.registers;
+    hw.IST.set(1u << num);
+}
+
 void lpc865::Pint::enable(unsigned num, uint8_t mode) {
     auto &hw = *in_.registers;
     uint32_t mask = 1u << num;

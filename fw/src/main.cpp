@@ -11,7 +11,7 @@ import dma_drv;
 import ftm_drv;
 import i2c_tgt_drv;
 import pint_drv;
-import spi_queue;
+import srcbus;
 import usart_drv;
 import wkt_drv;
 import spi_drv;
@@ -201,16 +201,15 @@ static Pint pint{ i_PINT, {                 // Pin interrupt driver
 static Ftm ftm0{ i_FTM0, nvicException(Connection::FTM0_FTM), ftm0par };    // Wordclock phase measurements
 static Ftm ftm1{ i_FTM1, nvicException(Connection::FTM1_FTM), ftm1par };    // Mode 2 remote control pulse generation
 static Wkt wkt{ i_WKT, nvicException(Connection::WKT_WKT), {1, 0} };
-static Spi spi0{ i_SPI0, nvicException(Connection::SPI0_SPI), &dma };       // SRC4392 control communication
-static SpiQueue spique{ spi0 };             // Handler queue for SPI0
+static SrcBus srcbus{ i_SPI0, dma };        // SRC4392 control communication via SPI0
 static Spi spi1{ i_SPI1, nvicException(Connection::SPI1_SPI), nullptr };    // Wordclock generation
 static Channel chan[4] = {
-    { i_channel[0], spique, ftm0, pint },
-    { i_channel[1], spique, ftm0, pint },
-    { i_channel[2], spique, ftm0, pint },
-    { i_channel[3], spique, ftm0, pint }
+    { i_channel[0], srcbus, ftm0, pint },
+    { i_channel[1], srcbus, ftm0, pint },
+    { i_channel[2], srcbus, ftm0, pint },
+    { i_channel[3], srcbus, ftm0, pint }
 };
-static Clkmgr clkmgr{pint, chan, 4};
+static Clkmgr clkmgr{pint, srcbus, 4};
 
 // Operational parameters for target mode I2C0
 static I2cTarget::Parameters const p_I2C0 = {

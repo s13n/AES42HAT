@@ -7,29 +7,18 @@
 module;
 #include <cstdint>
 #include "externs.h"
-#include "coroutine.hpp"
 module clkmgr;
 
 
-void Clkmgr::act() {
-    CORO_REENTER(coro_) {
-        CORO_YIELD channels_[0].handleTxBlock();
-        CORO_YIELD channels_[1].handleTxBlock();
-        CORO_YIELD channels_[2].handleTxBlock();
-        CORO_YIELD channels_[3].handleTxBlock();
-        pint_.enable(irq_, 1);
-    }
-}
-
 void Clkmgr::isr() {
-    pint_.disable(irq_);
-    post();
+    pint_.clear(irq_);
+    bus_.requestTx();
 }
 
-Clkmgr::Clkmgr(lpc865::Pint &pint, Channel *channels, uint8_t irq)
+Clkmgr::Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq)
     : irq_{irq}
     , pint_{pint}
-    , channels_{channels}
+    , bus_{bus}
 {
     pint_.attach(irq_, 1, *this);
 }
@@ -37,12 +26,8 @@ Clkmgr::Clkmgr(lpc865::Pint &pint, Channel *channels, uint8_t irq)
 
 void ChannelManagement::act() {
     print("%");
-    CORO_REENTER(coro_) {
-        CORO_YIELD channels_[0].updateSrcCtrl();
-        CORO_YIELD channels_[1].updateSrcCtrl();
-        CORO_YIELD channels_[2].updateSrcCtrl();
-        CORO_YIELD channels_[3].updateSrcCtrl();
-    }
+    for (unsigned i = 0; i < 4; ++i)
+        channels_[i].updateSrcCtrl();
 }
 
 /** @}*/

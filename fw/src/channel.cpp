@@ -7,8 +7,8 @@
 module;
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include "externs.h"
-#include "coroutine.hpp"
 module channel;
 
 
@@ -17,11 +17,17 @@ bool Channel::select(uint8_t tgt) {
     if ((tgt >> 1) != (0x70 + in_.in.addr))
         return false;
     expectReg_ = !(tgt & 0x01);
+    suspended_ = true;      // the host accesses the image: suspend copying
     return true;
 }
 
 void Channel::deselect() {
     print("D\n");
+    suspended_ = false;
+    if (pg0wb_) {
+        pg0wb_ = false;
+        bus_.requestRegWrite(in_.in.addr);
+    }
 }
 
 uint8_t Channel::getTxByte() {
@@ -39,15 +45,18 @@ void Channel::putRxByte(uint8_t val) {
         expectReg_ = false;
         return;
     }
-    std::byte *ptr = src_.getPtr(addr_ & 0x7F, page_);
+    uint8_t reg = addr_ & 0x7F;
+    std::byte *ptr = src_.getPtr(reg, page_);
     if (bool inc = addr_ & 0x80)
         addr_ = (addr_ + 1) | 0x80;
     if (ptr) {
         *ptr = std::byte(val);
+        if (reg == 0x7F)
+            return;             // page selection only
         if (uint8_t(page_) == 0x00)
             pg0wb_ = true;
         if (uint8_t(page_) == 0x02)
-            pg2wb_ = true;
+            txDirty_ = true;
     }
 }
 
@@ -57,55 +66,57 @@ void Channel::isr() {
     uint16_t ref = ftm_.getCapture(in_.rch);
     uint16_t ts2 = ftm_.getCount();
     delta_ = capt - ref;
-    pint_.disable(in_.irq);
-    pg1rd_ = true;
-    post();
+    pint_.disable(in_.irq);     // re-enabled when the receive sequence has completed
+    bus_.requestRx(in_.in.addr);
 }
 
-void Channel::act() {
-    CORO_REENTER(coro_) {
-        if (rstat_) {
-            rstat_ = false;
-            CORO_YIELD src_.readRxStatus(spiq_);
-            print("S");
-        } else if (pg1rd_) {
-            pg1rd_ = false;
-            CORO_YIELD src_.switchPage(spiq_, 0x01);
-            CORO_YIELD src_.readCS(spiq_);
-            CORO_YIELD src_.readU(spiq_);
-            CORO_YIELD src_.switchPage(spiq_, 0x00);
-            print("R");
-        } else if (pg0wb_) {
-            pg0wb_ = false;
-            CORO_YIELD src_.writeRegs(spiq_);
-            print("C");
-        } else if (pg2wb_) {
-            pg2wb_ = false;
-            CORO_YIELD src_.readTxStatus(spiq_);
-            CORO_YIELD src_.switchPage(spiq_, 0x02);
-            CORO_YIELD src_.writeCS(spiq_);
-            CORO_YIELD src_.writeU(spiq_);
-            CORO_YIELD src_.switchPage(spiq_, 0x00);
-            print("T");
-        }
-        pint_.enable(in_.irq, 4);
+void Channel::rxDone(SrcBus::RxBlock const &blk) {
+    if (!suspended_) {
+        auto cs = src_.updateCS(std::as_bytes(std::span(blk.cs)));
+        auto u = src_.updateU(std::as_bytes(std::span(blk.u)));
+        if (cs || u)
+            ++changes_;
+        auto regs = src_.regs();
+        for (unsigned i = 0; i < 3; ++i)
+            regs[0x13 - 1 + i] = std::byte(blk.status[i]);  // receiver status 0x13..0x15
+    }
+    pint_.enable(in_.irq, 4);
+}
+
+void Channel::txPrepare(SrcBus::TxBlock &blk) {
+    if (!txDirty_ || suspended_)
+        return;
+    txDirty_ = false;
+    auto cs = src_.txcs();
+    auto u = src_.txu();
+    for (unsigned i = 0; i < 48; ++i) {
+        blk.cs[i] = uint8_t(cs[i]);
+        blk.u[i] = uint8_t(u[i]);
     }
 }
 
-Channel::Channel(Integration const &in, lpc865::SpiQueue &spiq, lpc865::Ftm &ftm, lpc865::Pint &pint)
+void Channel::regPrepare(SrcBus::RegBlock &blk) {
+    auto regs = src_.regs();
+    for (unsigned i = 0; i < blk.size(); ++i)
+        blk[i] = uint8_t(regs[i]);
+}
+
+Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint)
     : addr_{0}
     , expectReg_{false}
     , page_{0}
+    , suspended_{false}
     , pg0wb_{false}
-    , pg2wb_{false}
-    , rstat_{false}
-    , pg1rd_{false}
+    , txDirty_{true}
+    , delta_{0}
+    , changes_{0}
     , in_{in}
-    , spiq_{spiq}
+    , bus_{bus}
     , ftm_{ftm}
     , pint_{pint}
-    , src_{in.in, this}
+    , src_{in.in}
 {
     src_.updateRegs(in_.init);
+    bus_.attach(in_.in.addr, this);
     pint_.attach(in_.irq, 4, *this);
 }

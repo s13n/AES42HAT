@@ -15,7 +15,7 @@ import lpc8.SmartDMA;
 
 using namespace lpc8::SmartDMA;
 
-bool lpc865::Dma::setup(Per per, uintptr_t addr, Handler *hdl) {
+bool lpc865::Dma::setup(Per per, uintptr_t addr, Client *client) {
     if (per.chan > in_.max_channel)
         return false;
     auto &desc = par_.descs[per.chan];
@@ -24,7 +24,38 @@ bool lpc865::Dma::setup(Per per, uintptr_t addr, Handler *hdl) {
         desc.dst = addr;
     else
         desc.src = addr;
-    desc.link = uintptr_t(hdl);
+    desc.link = 0;
+    clients_[per.chan] = client;
+    return true;
+}
+
+void lpc865::Dma::attach(unsigned chan, Client *client) {
+    if (chan <= in_.max_channel)
+        clients_[chan] = client;
+}
+
+bool lpc865::Dma::startChain(unsigned chan, Descriptor const &first, bool irq) {
+    if (chan > in_.max_channel)
+        return false;
+    auto &hw = *in_.registers;
+    auto &desc = par_.descs[chan];
+    uint32_t mask = 1u << chan;
+    hw.ENABLECLR0 = mask;
+    desc.src = first.src;
+    desc.dst = first.dst;
+    desc.link = first.link;
+    hw.CHANNEL[chan].CFG = { .PERIPHREQEN=1 };
+    auto xfer = std::bit_cast<CHANNEL_XFERCFG>(first.xfer);
+    xfer.SWTRIG = 1;
+    hw.CHANNEL[chan].XFERCFG = xfer;
+    if (irq)
+        hw.INTENSET0 = mask;
+    else
+        hw.INTENCLR0 = mask;
+    hw.INTA0 = mask;
+    hw.INTB0 = mask;
+    hw.SETVALID0 = mask;
+    hw.ENABLESET0 = mask;
     return true;
 }
 
@@ -89,24 +120,21 @@ lpc865::Dma::Dma(Intgr const &in, Exception ex, Parameters const &par)
 
 void lpc865::Dma::isr() {
     auto &hw = *in_.registers;
-    auto *descs = par_.descs;
     auto inta = hw.INTA0.get().IA;
     hw.INTA0 = inta;
     while (inta) {
         auto ch = std::countr_zero(inta);
-        uint32_t mask = 1u << ch;
-        inta &= ~mask;
-        if (auto hdl = reinterpret_cast<Handler*>(descs[ch].link))
-            hdl->post();
+        inta &= ~(1u << ch);
+        if (auto c = clients_[ch])
+            c->dmaDone(ch);
     }
     auto intb = hw.INTB0.get().IB;
     hw.INTB0 = intb;
     while (intb) {
         auto ch = std::countr_zero(intb);
-        uint32_t mask = 1u << ch;
-        intb &= ~mask;
-        if (auto hdl = reinterpret_cast<Handler*>(descs[ch].link))
-            hdl->post();
+        intb &= ~(1u << ch);
+        if (auto c = clients_[ch])
+            c->dmaDone(ch);
     }
 }
 

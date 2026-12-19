@@ -10,16 +10,14 @@ module;
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
-#include "coroutine.hpp"
 export module channel;
 import i2c_tgt_drv;
 import nvic_drv;
-import handler;
 import src4392_drv;
 import ti.SRC4392;
 import ftm_drv;
 import pint_drv;
-import spi_queue;
+import srcbus;
 
 /** Object representing an AES42 channel.
  *
@@ -34,14 +32,17 @@ import spi_queue;
  * - A phase measurement was taken by FTM0
  * - A new block of channel status and user data has been received
  *
- * This interrupt triggers a sequence of SPI read transfers to copy the
- * receive status, the CS data and the U-bit data to the buffers in src_
+ * The interrupt requests a receive sequence from the SrcBus. When it has
+ * completed, the received status, channel status and user data are compared
+ * with, and copied to, the host side image in src_, unless the host is
+ * accessing it at the moment.
  *
  * The channel is also attached to the I2C target interface, so that the
  * host can set and get register settings of the SRC4392. The host has
- * the impression of talking directly to an SRC4392 in this way.
+ * the impression of talking directly to an SRC4392 in this way. While the
+ * host accesses the channel, copying from and to the SPI side is suspended.
  */
-export class Channel : public lpc865::I2cTarget::Callback, public arm::Interrupt, public Handler {
+export class Channel : public lpc865::I2cTarget::Callback, public arm::Interrupt, public SrcBus::Client {
 public:
     struct Integration {
         ti::SRC4392::Intgr in;
@@ -58,36 +59,33 @@ public:
 
     void isr() override;
 
-    /** Handles the receive side block event. */
-    void act() override;
+    void rxDone(SrcBus::RxBlock const &) override;
+    void txPrepare(SrcBus::TxBlock &) override;
+    void regPrepare(SrcBus::RegBlock &) override;
 
     /** Write the cached register data to the SRC chip */
     void updateSrcCtrl() {
-        pg0wb_ = true;
-        post();
+        bus_.requestRegWrite(in_.in.addr);
     }
 
-    /** Handles the transmit side block event. */
-    void handleTxBlock() {
-        pg2wb_ = true;
-        post();
-    }
+    uint32_t changes() const { return changes_; }
 
-    Channel(Integration const &in, lpc865::SpiQueue &spiq, lpc865::Ftm &ftm, lpc865::Pint &pint);
+    Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint);
 
 private:
     uint8_t addr_;              //!< Current register address byte (MSB = INC bit) in I2C access
     bool expectReg_;            //!< True when expecting register address byte from I2C
     std::byte page_;            //!< Page in access from the I2C side
-    Coroutine<int8_t> coro_;    //!< Coroutine to read the RX status, CS and U data
+    bool volatile suspended_;   //!< Host accesses the channel: no copying to/from the SPI side
     bool volatile pg0wb_;       //!< Page 0 (Control registers) needs writing back to chip
-    bool volatile pg2wb_;       //!< Page 2 (DIT CS&U data) needs writing back to chip
-    bool volatile rstat_;       //!< Page 0 receive status registers need reading from chip
-    bool volatile pg1rd_;       //!< Page 1 (DIR CS&U data) needs reading from the chip
+    bool volatile txDirty_;     //!< Page 2 (DIT CS&U data) changed by the host
     int16_t delta_;             //!< Timestamp difference relative to BLS pulse
+    uint32_t changes_;          //!< Received blocks whose C or U data differed from the previous one
     Integration const &in_;     //!< Channel integration data
-    lpc865::SpiQueue &spiq_;    //!< SPI port driver to use for controlling the channel
+    SrcBus &bus_;               //!< SPI bus to the SRC4392 chips
     lpc865::Ftm &ftm_;          //!< Timer responsible for phase management
     lpc865::Pint &pint_;        //!< Pin interrupt driver
-    src4392::Src4392 src_;      //!< SRC4392 register set cache
+    src4392::Src4392 src_;      //!< Host side image of the SRC4392
 };
+
+//!@}

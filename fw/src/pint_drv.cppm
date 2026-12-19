@@ -31,6 +31,9 @@ public:
         enable(num, 0);
     }
 
+    /** Clear the edge detection of an edge triggered pin interrupt. */
+    void clear(unsigned num);
+
     /** @param ex Exception numbers of the pin interrupts INT0..INT7 */
     Pint(nxp::PINT::Intgr const &in, std::array<Exception, 8> const &ex);
 
