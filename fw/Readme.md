@@ -63,6 +63,141 @@ support time stamping with FTM0. This permits phase measurements (see below), as
 well as frequency measurements. FTM0 has 6 channels, of which 5 are used for
 this purpose.
 
+#### SPI transfer scheduling
+
+SPI0 is shared by all four SRC4392, so the transfers compete for it:
+
+- **Transmit blocks** (trigger: BLS). The transmitters run synchronously, so one
+  trigger causes one combined operation that writes the C and U data of all four
+  channels, back to back, one chip after the other. Writing the same data to all
+  four chips at once (several chip selects asserted together) is kept as a
+  fallback, should time become short.
+- **Receive blocks** (trigger: INT of the respective SRC4392). The receivers are
+  independent, so there are four triggers that can occur at different times and
+  rates. Each causes a read of the C and U data of that channel.
+- **Register accesses** to any of the four chips, in between.
+
+Each trigger schedules its transfer, which waits until SPI0 is free. A transfer
+must complete before the next trigger of the same kind arrives, i.e. within one
+block period (192 frames: 4 ms at 48 kHz, 1 ms at 192 kHz). This avoids having
+to suspend the SRC4392's own buffer transfers (RXBTD, TXBTD). Should this turn
+out not to be achievable, the approach has to be reconsidered.
+
+The unit of scheduling is a *sequence*, not a single SPI transaction. Each
+SRC4392 has one page register (0x7F) for all purposes (page 0 control
+registers, page 1 receiver C/U buffers, page 2 transmitter C/U buffers), so a
+sequence comprises selecting the page, transferring the data and switching back
+to page 0, and must not be interleaved with another sequence for the same chip.
+Sequences for different chips have separate chip selects and page registers.
+
+Every operation type (transmit block, receive block, register access) needs its
+own queue entry per chip, so that one trigger cannot interfere with the pending
+operation of another. If a trigger arrives while its previous operation is still
+pending, it is not queued a second time; the condition is counted as an overrun.
+
+#### DMA-driven SPI sequences
+
+The per-transaction overhead of queueing each SPI transaction separately (about
+45 µs in the Debug build, from enqueueing to the completion handler) would
+exceed the budget at high sample rates: a transmit and a receive block for four
+chips take some 30 transactions. Therefore each sequence runs entirely under DMA
+control, using two chains of linked DMA descriptors, one for the SPI transmit
+channel and one for the receive channel. The CPU only starts the chains, and
+handles the completion interrupt.
+
+Each SRC4392 transaction consists of a command byte (R/W bit and register
+address), a don't-care byte, and the data bytes, with chip select held low
+throughout (see the SRC4392 data sheet, figure 75). The transmit chain feeds the
+SPI as follows:
+
+- Frames that need control bits (chip select, frame length, RXIGNORE, EOT) are
+  32-bit words written to TXDATCTL. This applies to the header bytes, and to the
+  last data byte of each transaction, which carries EOT so that chip select is
+  deasserted at the end of the transaction.
+- A write to TXDATCTL also sets the control bits in TXCTL, which then apply to
+  subsequent writes to TXDAT. Hence data bytes in between can be plain bytes
+  written to TXDAT, taken directly from the SPI side buffer (see below).
+- For reads, all data frames but the last are identical, so the chain can send
+  the same TXDATCTL word repeatedly, without needing memory per byte.
+
+The receive chain distributes the received bytes. RXIGNORE is set for header
+frames, so only data bytes arrive. Each sequence ends with a one-byte read,
+whose completion indicates that the SPI bus has really finished the sequence.
+
+Measured on the target (December 2026, SCK 30 MHz):
+
+| Sequence | Duration |
+|---|---|
+| Receive block of one chip: page 1, read 0x00..0x6F (C, gap, U), page 0 | 43 µs |
+| Write of 4 registers: page 0, header, 4 data bytes | 4 µs |
+
+A receive block for all four chips thus takes about 175 µs; a transmit block for
+four chips is estimated at a similar figure. This leaves ample room within a
+block period, even at 192 kHz.
+
+Properties of the LPC865 SPI and DMA, as determined on the target, that the
+implementation relies on:
+
+- SPI0 and all four SRC4392 work error-free up to SCK = 30 MHz (60 MHz FRO / 2).
+  At 60 MHz reads fail (the SRC4392 is specified up to 40 MHz).
+- A write to TXCTL also affects a frame still waiting in TXDAT. Control bits
+  may thus only be changed through TXCTL after TXRDY indicates the previous frame
+  has left TXDAT.
+- EOT set through TXCTL after the last frame has been written comes too late
+  when SCK is fast relative to the CPU. EOT must accompany the last frame in
+  TXDATCTL.
+- Without EOT, the master stalls with chip select asserted. STAT.ENDTRANSFER
+  ends the transfer after any data still pending has been sent.
+- DMA descriptors hold the address of the *last* element of a buffer, not the
+  end address.
+- A DMA write to TXCTL within a transmit chain prevents the following TXDAT
+  requests from being served (cause unknown). Chains therefore write control
+  bits only through TXDATCTL.
+
+#### SPI side and host side buffers
+
+For each channel there are separate buffers for the SPI side and the host side:
+
+- The **SPI side buffer** is laid out to suit the DMA: received bytes as they
+  arrive, data to be transmitted as plain bytes, plus the TXDATCTL words for the
+  headers and the last data byte.
+- The **host side buffer** holds only the C and U data, and is accessed by the
+  host via I2C.
+
+In the receive direction, the CPU copies the data from the SPI side buffer to
+the host side buffer in the completion interrupt of each receive sequence, and
+compares it in the process. This is the basis for change detection: a change in
+the received C or U data from one block to the next can be signalled to the host
+by an interrupt (a later development step). Some channel status bytes may change
+with every block, depending on the source (CRC, local sample address, time of
+day), so the comparison needs a mask of the bytes that count. Since the copy
+happens before the next sequence starts, one or two SPI side receive buffers can
+serve all four channels.
+
+In the transmit direction, the CPU copies data from the host side buffer to the
+SPI side buffer when the host has changed it, and builds the TXDATCTL word for
+the last data byte in the process.
+
+While the host accesses a channel's host side buffer, copying for that channel
+is suspended, similar to RXBTD/TXBTD in the SRC4392. The SPI side continues to
+transfer every block. When the host is done, copying resumes, and the first
+comparison detects all changes accumulated in the meantime (a change that was
+reverted in the meantime is not seen). Suspension may be explicit (a hold bit
+per channel, set and cleared by the host, which allows consistent reads across
+several I2C transactions) or implicit (for the duration of an I2C transaction to
+the channel's address); this is yet to be decided.
+
+Open points:
+
+- Whether the receive interrupt (RBTI, configured level active) is cleared only
+  by reading status register 0x14, and how this interacts with the level
+  sensitive pin interrupt and with FTM0 time stamping, which needs one edge per
+  block.
+- Whether the DMA could be triggered directly by the block triggers. This would
+  conflict with the arbitration, so for now the CPU starts each sequence.
+- RAM: 8 kB in total. Descriptor chains can be shared between chips and patched
+  (chip select bits) before starting a sequence, to save memory.
+
 ### Transceiver configuration
 
 The control processor configures the transceiver chips according to the desired
