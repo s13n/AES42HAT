@@ -8,9 +8,9 @@ module;
 #include <cstdint>
 #include <span>
 module usart_drv;
-import USART;
+import lpc8.USART;
 
-using namespace lpc865::USART;
+using namespace lpc8::USART;
 
 size_t lpc865::Usart::send(void const *buf, size_t size) {
     auto &hw = *in_.registers;

@@ -11,9 +11,10 @@ module;
 #include <cstdint>
 #include <initializer_list>
 #include <span>
+#include "hwreg.hpp"
 export module i2c_tgt_drv;
 import nvic_drv;
-import I2C;
+import lpc8.I2C;
 
 export namespace lpc865 {
 
@@ -54,13 +55,13 @@ public:
 
     void isr() override;
 
-    I2cTarget(I2C::Intgr const &in, Parameters const &par);
+    I2cTarget(lpc8::I2C::Intgr const &in, Exception ex, Parameters const &par);
     ~I2cTarget() =default;
 
 private:
     uint8_t target_;            //!< Currently active target address / RW
     Callback *selected_;        //!< The callback of the currently selected target
-    I2C::Intgr const &in_;      //!< Integration values
+    lpc8::I2C::Intgr const &in_;      //!< Integration values
     Parameters const &par_;
 };
 

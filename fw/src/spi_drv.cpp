@@ -7,10 +7,11 @@
 module;
 #include <cstddef>
 #include <cstdint>
+#include "hwreg.hpp"
 module spi_drv;
-import SPI;
+import lpc8.SPI;
 
-using namespace lpc865::SPI;
+using namespace lpc8::SPI;
 
 bool lpc865::Spi::target(Parameters const &par, Handler *hdl) {
     if (par.sel & 0xF0)
@@ -91,7 +92,7 @@ auto lpc865::Spi::status() const -> Status {
     return idle;
 }
 
-lpc865::Spi::Spi(Intgr const &in, Dma *dma)
+lpc865::Spi::Spi(Intgr const &in, Exception ex, Dma *dma)
     : in_{in}
     , dma_{dma}
 {
@@ -99,7 +100,7 @@ lpc865::Spi::Spi(Intgr const &in, Dma *dma)
     hw.DIV.set(11);  // divide by 12
     hw.DLY = DLY{ .PRE_DELAY = 1, .POST_DELAY = 1 };
     hw.CFG = CFG{ .ENABLE = 1, .MASTER = 1 };
-    insert(in_.exSPI);
+    insert(ex);
 }
 
 // This gets called when the DMA controller generated an interrupt for the SPI-assigned channels.

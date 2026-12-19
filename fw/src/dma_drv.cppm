@@ -12,7 +12,7 @@ export module dma_drv;
 import nvic_drv;
 import utility;
 import handler;
-import SmartDMA;
+import lpc8.SmartDMA;
 
 export namespace lpc865 {
 
@@ -74,12 +74,12 @@ public:
     bool start(Mem mem, void *buf, size_t size);
 
     ~Dma();
-    Dma(SmartDMA::Intgr const &in, Parameters const &par);
+    Dma(lpc8::SmartDMA::Intgr const &in, Parameters const &par);
 
     void isr() override;
 
 private:
-    SmartDMA::Intgr const &in_;     //!< Integration parameters
+    lpc8::SmartDMA::Intgr const &in_;     //!< Integration parameters
     Parameters const &par_;
 };
 

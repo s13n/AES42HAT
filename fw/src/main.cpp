@@ -13,11 +13,50 @@ import spi_drv;
 import handler;
 import clkmgr;
 import channel;
-import LPC865;
-#include "LPC86x_clocks.hpp"
+import lpc8.LPC865;
+import lpc8.LPC86x;
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
 #include <string_view>
+#include <type_traits>
 
 using namespace lpc865;
+using namespace lpc8;
+
+// The chip module exports hwreg::Connection by a using-declaration, but with
+// GCC 14 the name doesn't reach importers; the type does, via c_NVIC.
+using Connection = std::remove_cvref_t<decltype(c_NVIC[0])>;
+
+void connectionNotRoutedToNvic();   // deliberately not constexpr, see below
+
+/** Exception number on which an interrupt source arrives at the NVIC.
+ * Interrupt routing is a system-level concern in sodaCat: the chip header's
+ * c_NVIC table is indexed by exception number and names the Connection wired
+ * there, and drivers get the exception number handed in. This is what
+ * hwreg::resolve() does, which the chip module doesn't export. An unrouted
+ * Connection fails to compile.
+ */
+consteval uint16_t nvicException(Connection c) {
+    for (std::size_t i = 0; i < std::size(c_NVIC); ++i)
+        if (c_NVIC[i] == c)
+            return static_cast<uint16_t>(i);
+    connectionNotRoutedToNvic();
+    return 0;
+}
+
+/** Set the FRO frequency through the LPC86x boot ROM power API.
+ * The sodaCat clock tree is read-only (frequency queries), so this call is
+ * made here; it mirrors the FRO generator's setter in the LPC86x model.
+ * @param hz Requested FRO frequency in Hz; the LPC86x model lists 36, 48 and
+ *           60 MHz. The ROM takes the value in kHz.
+ */
+static void setFroFrequency(uint32_t hz) {
+    struct PWRD { void (*set_fro_freq)(unsigned); };
+    struct ROM { const PWRD *pPWRD; };
+    ROM **rom = (ROM **)0x0F001D98;
+    (*rom)->pPWRD->set_fro_freq(hz / 1000);
+}
 
 constexpr std::byte operator""_y(unsigned long long value) {
     return static_cast<std::byte>(value);
@@ -163,18 +202,25 @@ static lpc865::Dma::Parameters const p_dma = {
     .descs = dma_descs.data()
 };
 
-static clocktree::ClockTree<Clocks> clktree;
+constexpr uint32_t froFrequency = 60000000;   // FRO frequency set in main()
+// The clock tree only computes frequencies; it is told the FRO frequency
+// that main() configures, so queries are valid once main() has run.
+static clocktree::ClockTree<Clocks> clktree{ Clocks::State{ .stateFRO = froFrequency } };
 static Dma dma{ i_DMA0, p_dma };            // DMA controller driver
 static Usart usart0{ i_USART0 };            // Host communication USART
 static Usart usart1{ i_USART1 };            // Console mode receive USART (RX only)
 static Usart usart2{ i_USART2 };            // Mode 3 remote control USART (TX only)
-static Pint pint{ i_PINT };                 // Pin interrupt driver
-static Ftm ftm0{ i_FTM0, ftm0par };         // Wordclock phase measurements
-static Ftm ftm1{ i_FTM1, ftm1par };         // Mode 2 remote control pulse generation
-static Wkt wkt{ i_WKT, {1, 0} };
-static Spi spi0{ i_SPI0, &dma };            // SRC4392 control communication
+static Pint pint{ i_PINT, {                 // Pin interrupt driver
+    nvicException(Connection::PINT_INT0), nvicException(Connection::PINT_INT1),
+    nvicException(Connection::PINT_INT2), nvicException(Connection::PINT_INT3),
+    nvicException(Connection::PINT_INT4), nvicException(Connection::PINT_INT5),
+    nvicException(Connection::PINT_INT6), nvicException(Connection::PINT_INT7) } };
+static Ftm ftm0{ i_FTM0, nvicException(Connection::FTM0_FTM), ftm0par };    // Wordclock phase measurements
+static Ftm ftm1{ i_FTM1, nvicException(Connection::FTM1_FTM), ftm1par };    // Mode 2 remote control pulse generation
+static Wkt wkt{ i_WKT, nvicException(Connection::WKT_WKT), {1, 0} };
+static Spi spi0{ i_SPI0, nvicException(Connection::SPI0_SPI), &dma };       // SRC4392 control communication
 static SpiQueue spique{ spi0 };             // Handler queue for SPI0
-static Spi spi1{ i_SPI1, nullptr };         // Wordclock generation
+static Spi spi1{ i_SPI1, nvicException(Connection::SPI1_SPI), nullptr };    // Wordclock generation
 static Channel chan[4] = {
     { i_channel[0], spique, ftm0, pint },
     { i_channel[1], spique, ftm0, pint },
@@ -194,7 +240,7 @@ static I2cTarget::Parameters const p_I2C0 = {
     .callbacks = { &chan[0], &chan[1], &chan[2], &chan[3] }
 };
 
-static I2cTarget i2c0{ i_I2C0, p_I2C0 };    // Host communication in target mode
+static I2cTarget i2c0{ i_I2C0, nvicException(Connection::I2C0_I2C), p_I2C0 };  // Host communication in target mode
 
 void print(std::string_view buf) {
     do buf.remove_prefix(usart0.send(buf.data(), buf.size()));
@@ -208,7 +254,7 @@ void setActivityLED(bool act) {
 int main() {
     i_GPIO.registers->DIRSET[1].set(1 << 7);
 
-    clktree.register_fields[1].set(static_cast<Clocks*>(&clktree), 60000000);
+    setFroFrequency(froFrequency);
 
     print("AES42HAT\n");
 

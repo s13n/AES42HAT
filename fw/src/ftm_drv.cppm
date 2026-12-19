@@ -10,10 +10,11 @@ module;
 #include <span>
 #include <cstddef>
 #include <cstdint>
+#include "hwreg.hpp"
 export module ftm_drv;
 import nvic_drv;
 import handler;
-import FTM;
+import lpc8.FTM;
 
 export namespace lpc865 {
 
@@ -97,13 +98,13 @@ public:
         } ch[8];
     };
 
-    Ftm(FTM::Intgr const &in, Parameters const &par);
+    Ftm(lpc8::FTM::Intgr const &in, Exception ex, Parameters const &par);
 
 private:
     void isr() override;
 
     uint16_t mod_;
-    FTM::Intgr const &in_;
+    lpc8::FTM::Intgr const &in_;
     Handler *overflow_;
     Handler *reload_;
 };

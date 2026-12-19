@@ -5,26 +5,20 @@ set(CMAKE_CXX_STANDARD 20)
 
 add_executable(aes42hat)
 
-generate_header(aes42hat cxx src4392 TI/SRC4392 .hpp)
-generate_header(aes42hat cxx arm ARM/NVIC .hpp)
-generate_header(aes42hat cxx lpc865 NXP/LPC8/LPC86x/LPC865 .hpp)
-generate_header(aes42hat cxx lpc865 NXP/LPC8/LPC86x/LPC86x_clocks .hpp)
+# sodaCat-generated register headers.  Each generate_header() call emits a
+# .hpp header plus a .cppm module wrapper into <build>/<namespace>/ and adds
+# both to the target; the chip model pulls in its peripheral blocks and,
+# via `inherits:`, the LPC86x subfamily model carrying the clock tree.
+generate_header(aes42hat cxx TI/SRC4392 .hpp)
+generate_header(aes42hat cxx ARM/NVIC .hpp)
+generate_header(aes42hat cxx NXP/LPC8/LPC86x/LPC865 .hpp)
 
-# Build sodaCat-generated register headers as C++20 modules.
-# The hwreg support header is the foundation module; peripheral and chip
-# headers import it.  LPC86x_clocks is excluded (clock tree generator
-# does not yet support module mode).
+# GCC needs the standard library headers used by modules as header units.
 target_compile_options(aes42hat PRIVATE -fmodules-ts)
 build_system_header_units(aes42hat
     algorithm array bit cassert cstddef cstdint cstring
     initializer_list iterator span string_view
     type_traits utility variant version)
-generate_support_module(aes42hat cxx hwreg.hpp)
-foreach(_mod ACOMP ADC CRC SmartDMA FLASH_CTRL FTM GPIO I2C I3C
-             INPUTMUX IOCON MRT NVIC PINT PMU SPI SWM SYSCON
-             USART WKT WWDT LPC865 SRC4392)
-    generate_module(aes42hat ${CMAKE_CURRENT_BINARY_DIR}/${_mod}.hpp)
-endforeach()
 
 target_include_directories(aes42hat PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}

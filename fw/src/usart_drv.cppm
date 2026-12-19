@@ -10,7 +10,7 @@ module;
 #include <cstddef>
 #include <cstdint>
 export module usart_drv;
-import USART;
+import lpc8.USART;
 
 export namespace lpc865 {
 
@@ -24,11 +24,11 @@ public:
 
     void isr();
 
-    Usart(USART::Intgr const &in);
+    Usart(lpc8::USART::Intgr const &in);
     ~Usart() =default;
 
 private:
-    USART::Intgr const &in_;
+    lpc8::USART::Intgr const &in_;
 };
 
 } // namespace

@@ -8,10 +8,11 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include "hwreg.hpp"
 module i2c_tgt_drv;
-import I2C;
+import lpc8.I2C;
 
-using namespace lpc865::I2C;
+using namespace lpc8::I2C;
 
 void lpc865::I2cTarget::isr() {
     auto &hw = *in_.registers;
@@ -58,7 +59,7 @@ void lpc865::I2cTarget::isr() {
     }
 }
 
-lpc865::I2cTarget::I2cTarget(Intgr const &in, Parameters const &par)
+lpc865::I2cTarget::I2cTarget(Intgr const &in, Exception ex, Parameters const &par)
     : target_{0xFF}
     , selected_{nullptr}
     , in_{in}
@@ -70,7 +71,7 @@ lpc865::I2cTarget::I2cTarget(Intgr const &in, Parameters const &par)
     if (par.callbacks.size() != n)
         return;
 
-    insert(in_.exI2C);
+    insert(ex);
 
     auto &hw = *in_.registers;
     hw.SLVADR[0] = SLVADR{ .SADISABLE = par.dis0, .SLVADR = par.addr0 };

@@ -2,9 +2,9 @@
  * startup code for the AES42HAT
  */
 
-import LPC865;
-import SYSCON;
-import PMU;
+import lpc8.LPC865;
+import lpc8.SYSCON;
+import lpc8.PMU;
 
 #include "newlib_def.h"
 
@@ -15,9 +15,9 @@ extern "C" {
 #   include <sys/stat.h>
 }
 
-using namespace lpc865;
-using namespace lpc865::SYSCON;
-using namespace lpc865::PMU;
+using namespace lpc8;
+using namespace lpc8::SYSCON;
+using namespace lpc8::PMU;
 
 /** @addtogroup AES42HAT
  * @{
@@ -30,12 +30,12 @@ inline int sysinit() {
     // set up the clocking structure
     auto &syscon = *i_SYSCON.registers;     // SYSCON register set
     syscon.SYSOSCCTRL = SYSOSCCTRL{ .BYPASS=1, .FREQRANGE=0 };
-    syscon.EXTCLKSEL = EXTCLKSEL{ .SEL=EXTCLKSEL_::CLK_IN };
+    syscon.EXTCLKSEL = EXTCLKSEL{ .SEL=EXTCLKSEL_::CLK };
     syscon.MAINCLKUEN = MAINCLKUEN{ .ENA=MAINCLKUEN_::NO_CHANGE };
     syscon.MAINCLKSEL = MAINCLKSEL{ .SEL=MAINCLKSEL_::FRO };
     syscon.MAINCLKUEN = MAINCLKUEN{ .ENA=MAINCLKUEN_::UPDATED };
     syscon.MAINCLKPLLUEN = MAINCLKPLLUEN{ .ENA=MAINCLKPLLUEN_::NO_CHANGE };
-    syscon.MAINCLKPLLSEL = MAINCLKPLLSEL{ .SEL=MAINCLKPLLSEL_::MAIN_CLK_PRE_PLL };
+    syscon.MAINCLKPLLSEL = MAINCLKPLLSEL{ .SEL=MAINCLKPLLSEL_::MAIN_CLK };
     syscon.MAINCLKPLLUEN = MAINCLKPLLUEN{ .ENA=MAINCLKPLLUEN_::UPDATED };
     syscon.SYSAHBCLKDIV = SYSAHBCLKDIV{ .DIV=1 };
     syscon.SYSPLLCLKUEN = SYSPLLCLKUEN{ .ENA=SYSPLLCLKUEN_::NO_CHANGE };

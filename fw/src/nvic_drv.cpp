@@ -12,13 +12,14 @@ module;
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include "hwreg.hpp"
 module nvic_drv;
-import LPC865;
-import NVIC;
+import lpc8.LPC865;
+import arm.NVIC;
 
 static hwreg::HwPtr<volatile arm::NVIC::NVIC> const nvic = 0xE000E100;
 
-using namespace lpc865;
+using namespace lpc8;
 
 constexpr std::array<arm::Interrupt::VectorTableEntry*, 16> specific_handlers = {
     reinterpret_cast<arm::Interrupt::VectorTableEntry*>(&__stack),  // The initial stack pointer
@@ -146,5 +147,5 @@ make_vector_table(std::array<arm::Interrupt::VectorTableEntry*, M> initial_entri
  * placed.
  */
 __attribute__((used, section(".isr_vector")))
-std::array<arm::Interrupt::VectorTableEntry *, lpc865::interruptCount> const vector_table
+std::array<arm::Interrupt::VectorTableEntry *, lpc8::interruptCount> const vector_table
     = make_vector_table<interrupt_table.size(), specific_handlers.size()>(specific_handlers);

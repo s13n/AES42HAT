@@ -11,12 +11,12 @@ module;
 #include <span>
 module src4392_drv;
 import spi_drv;
-import SRC4392;
+import ti.SRC4392;
 
 
 namespace src4392 {
 
-Src4392::Src4392(SRC4392::Intgr const &in, Handler *hdl)
+Src4392::Src4392(ti::SRC4392::Intgr const &in, Handler *hdl)
     : entry_{
         .par = {
             .cmd = {

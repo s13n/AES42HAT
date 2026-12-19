@@ -7,10 +7,12 @@
  */
 
 module;
+#include <array>
 #include <cstdint>
+#include "hwreg.hpp"
 export module pint_drv;
 import nvic_drv;
-import PINT;
+import nxp.PINT;
 
 export namespace lpc865 {
 
@@ -29,10 +31,12 @@ public:
         enable(num, 0);
     }
 
-    Pint(PINT::Intgr const &in);
+    /** @param ex Exception numbers of the pin interrupts INT0..INT7 */
+    Pint(nxp::PINT::Intgr const &in, std::array<Exception, 8> const &ex);
 
 private:
-    PINT::Intgr const &in_;
+    nxp::PINT::Intgr const &in_;
+    std::array<Exception, 8> ex_;   //!< Exception numbers of INT0..INT7
 };
 
 } //!@}

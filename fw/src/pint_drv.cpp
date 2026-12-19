@@ -5,29 +5,16 @@
  * @{
  */
 module;
+#include <array>
 #include <cstdint>
+#include "hwreg.hpp"
 module pint_drv;
-import hwreg;
-import PINT;
+import nxp.PINT;
 
-using namespace lpc865::PINT;
-
-constexpr Exception getEx(unsigned num, Intgr const &in) {
-    switch (num) {
-    case 0: return in.exINT0;
-    case 1: return in.exINT1;
-    case 2: return in.exINT2;
-    case 3: return in.exINT3;
-    case 4: return in.exINT4;
-    case 5: return in.exINT5;
-    case 6: return in.exINT6;
-    case 7: return in.exINT7;
-    }
-    return Exception{};
-}
+using namespace nxp::PINT;
 
 void lpc865::Pint::attach(unsigned num, uint8_t mode, arm::Interrupt &intr) {
-    intr.insert(getEx(num, in_));
+    intr.insert(num < ex_.size() ? ex_[num] : Exception{});
     enable(num, mode);
 }
 
@@ -68,8 +55,9 @@ void lpc865::Pint::enable(unsigned num, uint8_t mode) {
     }
 }
 
-lpc865::Pint::Pint(Intgr const &in)
+lpc865::Pint::Pint(Intgr const &in, std::array<Exception, 8> const &ex)
     : in_{in}
+    , ex_{ex}
 {
     auto &hw = *in_.registers;
     hw.ISEL.set(0x00);

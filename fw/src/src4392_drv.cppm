@@ -11,7 +11,7 @@ module;
 export module src4392_drv;
 import spi_queue;
 import handler;
-import SRC4392;
+import ti.SRC4392;
 
 export namespace src4392 {
 
@@ -19,7 +19,7 @@ export namespace src4392 {
  */
 class Src4392 {
 public:
-    Src4392(SRC4392::Intgr const &in, Handler *hdl);
+    Src4392(ti::SRC4392::Intgr const &in, Handler *hdl);
 
     /** Update the registers.
      * @param buf Buffer containing new register data.

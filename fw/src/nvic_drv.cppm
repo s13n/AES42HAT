@@ -9,8 +9,8 @@
 module;
 #include <cstddef>
 #include <cstdint>
+#include "hwreg.hpp"
 export module nvic_drv;
-import hwreg;
 
 export namespace arm {
 

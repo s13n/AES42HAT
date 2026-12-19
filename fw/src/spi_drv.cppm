@@ -9,11 +9,12 @@
 module;
 #include <cstddef>
 #include <cstdint>
+#include "hwreg.hpp"
 export module spi_drv;
 import handler;
 import nvic_drv;
 import dma_drv;
-import SPI;
+import lpc8.SPI;
 
 export namespace lpc865 {
 
@@ -187,14 +188,14 @@ public:
      */
     Status status() const;
 
-    Spi(SPI::Intgr const &in, Dma *dma);
+    Spi(lpc8::SPI::Intgr const &in, Exception ex, Dma *dma);
     ~Spi() =default;
 
     void act() override;
     void isr() override;
 
 private:
-    SPI::Intgr const &in_;
+    lpc8::SPI::Intgr const &in_;
     Dma *dma_;
     Handler *hdl_;
 };

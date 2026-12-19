@@ -9,10 +9,11 @@
 module;
 #include <cstddef>
 #include <cstdint>
+#include "hwreg.hpp"
 export module wkt_drv;
 import nvic_drv;
 import handler;
-import WKT;
+import lpc8.WKT;
 
 export namespace lpc865 {
 
@@ -29,11 +30,11 @@ public:
 
     void start(uint32_t count, Handler &hdl);
 
-    Wkt(WKT::Intgr const &in, Parameters const &par);
+    Wkt(lpc8::WKT::Intgr const &in, Exception ex, Parameters const &par);
     ~Wkt() =default;
 
 private:
-    WKT::Intgr const &in_;  //!< Integration values
+    lpc8::WKT::Intgr const &in_;  //!< Integration values
     Handler *hdl_;
 };
 

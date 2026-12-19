@@ -16,7 +16,7 @@ import i2c_tgt_drv;
 import nvic_drv;
 import handler;
 import src4392_drv;
-import SRC4392;
+import ti.SRC4392;
 import ftm_drv;
 import pint_drv;
 import spi_queue;
@@ -44,7 +44,7 @@ import spi_queue;
 export class Channel : public lpc865::I2cTarget::Callback, public arm::Interrupt, public Handler {
 public:
     struct Integration {
-        src4392::SRC4392::Intgr in;
+        ti::SRC4392::Intgr in;
         uint16_t irq:3;     //!< PINT channel for this channel
         uint16_t tch:3;     //!< Timer channel associated with this channel
         uint16_t rch:3;     //!< Reference channel in timer to compare timestamps with

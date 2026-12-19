@@ -6,10 +6,11 @@
  */
 module;
 #include <cstdint>
+#include "hwreg.hpp"
 module wkt_drv;
-import WKT;
+import lpc8.WKT;
 
-using namespace lpc865::WKT;
+using namespace lpc8::WKT;
 
 void lpc865::Wkt::isr() {
     auto &hw = *in_.registers;
@@ -23,14 +24,14 @@ void lpc865::Wkt::start(uint32_t count, Handler &hdl) {
     in_.registers->COUNT.set(count);
 }
 
-lpc865::Wkt::Wkt(Intgr const &in, Parameters const &par)
+lpc865::Wkt::Wkt(Intgr const &in, Exception ex, Parameters const &par)
     : in_{in}
     , hdl_{nullptr}
 {
     auto &hw = *in_.registers;
-    hw.CTRL = CTRL{ .CLKSEL = par.clksel, .ALARMFLAG = 1, .CLEARCTR = CLEAR_THE_COUNTER, .SEL_EXTCLK = par.extclk };
+    hw.CTRL = CTRL{ .CLKSEL = par.clksel, .ALARMFLAG = 1, .CLEARCTR = CLEAR, .SEL_EXTCLK = par.extclk };
 
-    insert(in_.exWKT);
+    insert(ex);
 }
 
 /** @}*/

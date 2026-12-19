@@ -10,9 +10,9 @@ module;
 #include <cstddef>
 #include <cstdint>
 module dma_drv;
-import SmartDMA;
+import lpc8.SmartDMA;
 
-using namespace lpc865::SmartDMA;
+using namespace lpc8::SmartDMA;
 
 bool lpc865::Dma::setup(Per per, uintptr_t addr, Handler *hdl) {
     if (per.chan > in_.max_channel)

@@ -7,13 +7,13 @@
 module;
 #include <bit>
 #include <cstdint>
+#include "hwreg.hpp"
 module ftm_drv;
-import hwreg;
-import FTM;
+import lpc8.FTM;
 
 #define FIELDMASK(t, f) []() constexpr { t r{}; r.f -= 1; return std::bit_cast<hwreg::HwReg<t>::Native>(r); }()
 
-using namespace lpc865::FTM;
+using namespace lpc8::FTM;
 
 uint16_t lpc865::Ftm::getCount() {
     auto &hw = *in_.registers;
@@ -45,7 +45,7 @@ void lpc865::Ftm::setModulusDelta(int16_t delta) {
     hw.MOD = uint16_t(mod_ + delta);
 }
 
-lpc865::Ftm::Ftm(Intgr const &in, Parameters const &par)
+lpc865::Ftm::Ftm(Intgr const &in, Exception ex, Parameters const &par)
     : mod_{par.mod}
     , in_{in}
     , overflow_{nullptr}
@@ -96,7 +96,7 @@ lpc865::Ftm::Ftm(Intgr const &in, Parameters const &par)
     hw.OUTINIT = oinit;
     hw.POL = pol;
     hw.MODE = MODE{ .FTMEN = 1, .INIT=1, .WPDIS=WPDIS_disabled };
-    insert(in_.exFTM);
+    insert(ex);
 }
 
 void lpc865::Ftm::isr() {
