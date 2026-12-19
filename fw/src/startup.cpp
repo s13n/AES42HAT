@@ -23,6 +23,17 @@ using namespace lpc8::PMU;
  * @{
  */
 
+/** Set the FRO oscillator frequency through the LPC86x boot ROM power API.
+ * @param hz Requested frequency in Hz; the LPC86x model lists 36, 48 and
+ *           60 MHz. The ROM takes the value in kHz.
+ */
+static void setFroFrequency(uint32_t hz) {
+    struct PWRD { void (*set_fro_freq)(unsigned); };
+    struct ROM { const PWRD *pPWRD; };
+    ROM **rom = (ROM **)0x0F001D98;
+    (*rom)->pPWRD->set_fro_freq(hz / 1000);
+}
+
 // The following initialization routine runs before the global data memory has been
 // initialized. It puts the system in its desired running state. This includes
 // pin configuration, clock configuration, and memory interface timing.
@@ -48,8 +59,15 @@ inline int sysinit() {
     i_PMU.registers->DPDCTRL = DPDCTRL{ .ULPOSCEN = 1 };
     syscon.LPOSCEN = LPOSCEN{ .WDT_CLK_EN=1, .WKT_CLK_EN=1 };
     syscon.WKTCLKSEL = WKTCLKSEL{ .SEL=WKTCLKSEL_::SYS_PLL };
+    // FRO oscillator to 60 MHz, then fro = fro_oscout (FRO_DIRECT) rather than
+    // the default fro_oscout / 2. Order matters: the ROM routine rewrites all
+    // of FROOSCCTRL, clearing FRO_DIRECT, and FROOSCCTRL's other bits hold the
+    // trim it sets up, so FRO_DIRECT is set by read-modify-write afterwards.
+    setFroFrequency(60000000);
     syscon.FRODIRECTCLKUEN = FRODIRECTCLKUEN{ .ENA=FRODIRECTCLKUEN_::NO_CHANGE };
-    syscon.FROOSCCTRL = FROOSCCTRL{ .FRO_DIRECT=FRO_DIRECT_::ENABLED };
+    auto frooscctrl = syscon.FROOSCCTRL.get();
+    frooscctrl.FRO_DIRECT = FRO_DIRECT_::ENABLED;
+    syscon.FROOSCCTRL.set(frooscctrl);
     syscon.FRODIRECTCLKUEN = FRODIRECTCLKUEN{ .ENA=FRODIRECTCLKUEN_::UPDATED };
     syscon.SYSAHBCLKCTRL0.set(0x31FFFEF7);
     syscon.FRG[0].FRGCLKSEL = { .SEL=FRG_FRGCLKSEL_::FRO };
