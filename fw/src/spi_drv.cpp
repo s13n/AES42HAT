@@ -121,7 +121,7 @@ lpc865::Spi::Spi(Intgr const &in, Exception ex, Dma *dma)
     , dma_{dma}
 {
     auto &hw = *in_.registers;
-    hw.DIV.set(11);  // divide by 12
+    hw.DIV.set(1);   // divide by 2: 30 MHz SCK from the 60 MHz FRO (SRC4392 max. 40 MHz)
     hw.DLY = DLY{ .PRE_DELAY = 1, .POST_DELAY = 1 };
     hw.CFG = CFG{ .ENABLE = 1, .MASTER = 1 };
     insert(ex);
