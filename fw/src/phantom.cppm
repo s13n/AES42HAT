@@ -13,6 +13,7 @@ import handler;
 import wkt_drv;
 import lpc8.ADC;
 import svcreq;
+import remote;
 
 /** Periodic measurement of the phantom voltages of all channels.
  *
@@ -32,6 +33,11 @@ import svcreq;
  * checked against 10 V +/- 0.5 V (AES42); a deviation sets PHANTOM_FAULT in
  * the channel's service request detail byte. The first measurements after
  * switching on are skipped, to let the voltage settle.
+ *
+ * Mode 2 remote control pulses raise the voltage to 12 V. A channel is
+ * therefore only measured while it is quiet (in a break between remote control
+ * blocks); otherwise its previous value is kept, and the measurement is
+ * repeated after a few milliseconds.
  */
 export class PhantomMonitor : public Handler {
 public:
@@ -52,14 +58,16 @@ public:
     /** Initialize and calibrate the ADC, and start periodic measurement.
      * @param period Wake-up timer count between measurements.
      */
-    PhantomMonitor(lpc8::ADC::Intgr const &adc, lpc865::Wkt &wkt, uint32_t period, ServiceRequest &sr);
+    PhantomMonitor(lpc8::ADC::Intgr const &adc, lpc865::Wkt &wkt, uint32_t period, ServiceRequest &sr, RemoteControl &remote);
 
 private:
     lpc8::ADC::Intgr const &adc_;
     lpc865::Wkt &wkt_;
     ServiceRequest &sr_;
+    RemoteControl &remote_;
     uint32_t period_;
     uint32_t count_ = 0;
+    uint8_t retries_ = 0;           //!< Measurements repeated because a channel wasn't quiet
     uint8_t volatile voltage_[channels] = {};
     bool volatile expected_[channels] = {};     //!< Phantom power switched on by the controller
     uint8_t volatile settle_[channels] = {};    //!< Measurements to skip before checking

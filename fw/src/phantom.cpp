@@ -29,6 +29,8 @@ constexpr uint32_t scale = uint32_t((uint64_t(vrefMilliVolt) * (rTop + rBottom) 
 // AES42: 10 V +/- 0.5 V at the source, in units of 0.1 V
 constexpr uint8_t vMin = 95, vMax = 105;
 constexpr uint8_t settleCount = 2;          // measurements skipped after switching on
+constexpr uint32_t retryPeriod = 20;        // WKT counts (~2 ms) until a measurement is repeated
+constexpr uint8_t maxRetries = 200;
 
 // Sequence A: channels 0..3 (PVA..PVD), 7 extra sample clocks, software triggered
 constexpr SEQ_CTRLA sequence{ .CHANNELS = 0x0F, .TSAMP = 7, .MODE = 1, .SEQ_ENA = 1 };
@@ -37,6 +39,9 @@ constexpr SEQ_CTRLA sequence{ .CHANNELS = 0x0F, .TSAMP = 7, .MODE = 1, .SEQ_ENA 
 
 void PhantomMonitor::act() {
     auto &hw = *adc_.registers;
+    bool quiet[channels];
+    for (unsigned ch = 0; ch < channels; ++ch)
+        quiet[ch] = remote_.quiet(ch);
     auto start = sequence;
     start.START = 1;
     hw.SEQ_CTRLA = start;
@@ -49,6 +54,8 @@ void PhantomMonitor::act() {
     if (last.DATAVALID) {
         for (unsigned ch = 0; ch < channels; ++ch) {
             auto dat = ch == channels - 1 ? last : hw.DAT[ch].get();
+            if (!quiet[ch])
+                continue;           // remote control pulse possible: keep the previous value
             uint32_t v = (dat.RESULT * scale + 0x8000) >> 16;
             voltage_[ch] = v > 255 ? 255 : uint8_t(v);
             if (!expected_[ch])
@@ -62,7 +69,16 @@ void PhantomMonitor::act() {
         }
         ++count_;
     }
-    wkt_.start(period_, *this);
+    bool retry = false;
+    for (unsigned ch = 0; ch < channels; ++ch)
+        retry = retry || !quiet[ch];
+    if (retry && retries_ < maxRetries) {
+        ++retries_;
+        wkt_.start(retryPeriod, *this);
+    } else {
+        retries_ = 0;
+        wkt_.start(period_, *this);
+    }
 }
 
 void PhantomMonitor::expect(unsigned ch, bool on) {
@@ -72,10 +88,11 @@ void PhantomMonitor::expect(unsigned ch, bool on) {
     expected_[ch] = on;
 }
 
-PhantomMonitor::PhantomMonitor(Intgr const &adc, lpc865::Wkt &wkt, uint32_t period, ServiceRequest &sr)
+PhantomMonitor::PhantomMonitor(Intgr const &adc, lpc865::Wkt &wkt, uint32_t period, ServiceRequest &sr, RemoteControl &remote)
     : adc_{adc}
     , wkt_{wkt}
     , sr_{sr}
+    , remote_{remote}
     , period_{period}
 {
     auto &hw = *adc_.registers;

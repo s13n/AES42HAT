@@ -14,6 +14,7 @@ import i2c_tgt_drv;
 import channel;
 import svcreq;
 import phantom;
+import remote;
 
 /** AES42HAT specific register set for the host.
  *
@@ -65,7 +66,7 @@ public:
     uint8_t getTxByte() override;
     void putRxByte(uint8_t) override;
 
-    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom);
+    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote);
 
 private:
     uint8_t read(uint8_t reg);
@@ -80,6 +81,7 @@ private:
     std::span<Channel> chans_;
     ServiceRequest &sr_;
     PhantomMonitor &phantom_;
+    RemoteControl &remote_;
 };
 
 //!@}

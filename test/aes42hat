@@ -22,6 +22,7 @@ import aes42ud
 ADDR_CHANNEL = 0x70     # 0x70..0x73: SRC4392 passthrough of channel A..D
 ADDR_BOARD = 0x74       # board control
 ADDR_SVCREQ = 0x75      # service request status
+ADDR_REMOTE = 0x76      # remote control command queue (provisional)
 
 # Board control registers
 REG_SRMASK = 0x04       # 8 bytes
@@ -543,6 +544,33 @@ def cmd_voltage(hat, args):
             print(f"{c}: {x:.1f} V")
 
 
+def cmd_remote(hat, args):
+    """Queue remote control blocks (command byte, data byte) for a channel,
+    or show the number of blocks not yet sent."""
+    if args.channel is None:
+        p = hat.bus.transfer(ADDR_REMOTE, read=4)
+        emit(args, {c: p[i] for i, c in enumerate(CHANNELS)},
+             [f"{c}: {p[i]} pending" for i, c in enumerate(CHANNELS)])
+        return
+    ch = parse_channel(args.channel)
+    vals = [parse_int(v) for v in args.bytes]
+    if len(vals) % 2:
+        raise Error("command and data bytes come in pairs")
+    before = hat.bus.transfer(ADDR_REMOTE, read=4)[ch]
+    if vals:
+        hat.bus.transfer(ADDR_REMOTE, bytes([ch, *vals]))
+        after = hat.bus.transfer(ADDR_REMOTE, read=4)[ch]
+        # blocks may have been sent meanwhile, so this only detects certain rejections
+        if after == 0 and before == 0 and len(vals) > 2:
+            raise Error("blocks not accepted (phantom power off, mode 3, or queue full?)")
+    if args.wait:
+        deadline = time.monotonic() + args.wait
+        while hat.bus.transfer(ADDR_REMOTE, read=4)[ch]:
+            if time.monotonic() >= deadline:
+                return 2
+            time.sleep(0.01)
+
+
 def cmd_version(hat, args):
     v = hat.board_read(REG_VERSION)[0]
     emit(args, {"version": v}, [str(v)])
@@ -568,6 +596,16 @@ def main(argv=None):
                        description="With a single channel, prints the bare value in volts.")
     s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
     s.set_defaults(func=cmd_voltage)
+
+    s = sub.add_parser("remote", help="send mode 2 remote control blocks, or show pending blocks",
+                       description="Queues pairs of command byte and data byte (AES42 annex A) for "
+                                   "transmission to the microphone; needs phantom power on, mode 2. "
+                                   "Without arguments: blocks pending per channel.")
+    s.add_argument("channel", nargs="?", help="A..D")
+    s.add_argument("bytes", nargs="*", metavar="BYTE", help="command byte, data byte, ...")
+    s.add_argument("-w", "--wait", type=float, default=0, metavar="SEC",
+                   help="wait until all blocks are sent (timeout in seconds)")
+    s.set_defaults(func=cmd_remote)
 
     s = sub.add_parser("status", help="read the service request status (0x75)")
     s.set_defaults(func=cmd_status)

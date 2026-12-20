@@ -22,6 +22,7 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 | `version` | Firmware version |
 | `voltage [CH]` | Phantom voltages in V (bare value for a single channel); clears the phantom fault bit of the channels read |
 | `status` | Service request status (0x75), decoded |
+| `remote [CH BYTE...] [-w SEC]` | Send mode 2 remote control blocks (command, data, ...), or show pending blocks |
 | `ack [ITEM...]` | Clear service request bits (default: all) |
 | `mask [ITEM...] [--add\|--remove]` | Show or set the service request mask (REQ line) |
 | `wait [-t SEC]` | Wait until a service request is pending (`status & mask`), print the status |
@@ -74,6 +75,7 @@ aes42hat mode A phantom=on remote=mode2      # phantom power on channel A
 aes42hat mode all ext=src                    # all transmitters send the SRC output
 aes42hat mode A phantom                      # prints "on" or "off"
 aes42hat voltage A                           # phantom voltage, e.g. 10.0
+aes42hat remote A 0x02 0x18 -w 1             # direct command 2: gain +6 dB
 aes42hat cdmask A --cs L,R --u none          # report channel status changes
 aes42hat mask --add A:cs                     # ... on the REQ line
 aes42hat wait -t 5 && aes42hat cs A          # wait for a change, then read

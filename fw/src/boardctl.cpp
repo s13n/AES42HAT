@@ -24,6 +24,8 @@ void BoardControl::deselect() {
         uint8_t m = mode_[i];
         // The voltage is only checked where the controller switches phantom power
         phantom_.expect(i, (m & PHANTOM) && !(m & PASSTHRU));
+        // Mode 2 remote control needs phantom power; mode 3 uses the UART instead
+        remote_.setEnabled(i, (m & PHANTOM) && !(m & REMOTE));
         chans_[i].setMode({
             .host = bool(m & PASSTHRU),
             .tx = Channel::TxSource((m & EXTLOOP) >> EXTLOOP_SHIFT),
@@ -97,7 +99,7 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
     }
 }
 
-BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom)
+BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote)
     : addr_{0}
     , expectReg_{false}
     , mode_{}
@@ -107,6 +109,7 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , chans_{chans}
     , sr_{sr}
     , phantom_{phantom}
+    , remote_{remote}
 {
 }
 

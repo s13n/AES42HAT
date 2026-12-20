@@ -21,6 +21,7 @@ import channel;
 import svcreq;
 import boardctl;
 import phantom;
+import remote;
 import lpc8.LPC865;
 import lpc8.LPC86x;
 
@@ -166,7 +167,7 @@ static lpc865::Ftm::Parameters const ftm0par{ .ps=3, .clks=1, .mod=0xFFFF
         { .mode=::Ftm::captureNeg }     // INTD time stamping
     }
 };
-static lpc865::Ftm::Parameters const ftm1par{ .ps=1, .clks=1, .mod=39999
+static lpc865::Ftm::Parameters const ftm1par{ .ps=1, .clks=1, .sync=1, .mod=39999
     , .ch = {
         { .mode=::Ftm::pwmNeg, .inv=1 },
         { .mode=::Ftm::pwmNeg, .inv=1 },
@@ -218,11 +219,12 @@ static Channel chan[4] = {
 static Clkmgr clkmgr{pint, srcbus, 4};
 // The WKT runs from the low power oscillator (CLKSEL = 1), nominally 10 kHz
 // but with a wide tolerance; about one measurement per second is enough.
-static PhantomMonitor phantom{ i_ADC0, wkt, 10000, svcreq };
-static BoardControl boardctl{ chan, svcreq, phantom };
+static RemoteControl remote{ ftm1 };      // Mode 2 remote control via FTM1 / MODx
+static PhantomMonitor phantom{ i_ADC0, wkt, 10000, svcreq, remote };
+static BoardControl boardctl{ chan, svcreq, phantom, remote };
 
 // Operational parameters for target mode I2C0: addresses 0x70..0x77; those
-// without a callback (0x76 remote command buffer, 0x77 reserved) are NACKed.
+// without a callback (0x77 reserved) are NACKed.
 static I2cTarget::Parameters const p_I2C0 = {
     .addr0 = 0x70,
     .dis1 = 1,
@@ -230,7 +232,7 @@ static I2cTarget::Parameters const p_I2C0 = {
     .dis3 = 1,
     .qmode = 1,
     .qual0 = 0x77,
-    .callbacks = { &chan[0], &chan[1], &chan[2], &chan[3], &boardctl, &svcreq }
+    .callbacks = { &chan[0], &chan[1], &chan[2], &chan[3], &boardctl, &svcreq, &remote }
 };
 
 static I2cTarget i2c0{ i_I2C0, nvicException(Connection::I2C0_I2C), p_I2C0 };  // Host communication in target mode

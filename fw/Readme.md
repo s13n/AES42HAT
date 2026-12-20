@@ -236,8 +236,9 @@ service request detail byte (see 0x75). The first two measurements after
 switching on are skipped, so the rising voltage doesn't cause a false alarm.
 Under host control (PASSTHRU), the firmware doesn't know whether phantom power
 is on, so there is no check. The bit is latched, so that a short fault isn't
-lost. Note that the mode 2 remote control pulses (12 V) will need to be taken
-into account once they are implemented.
+lost. A channel is only measured while no remote control pulses are being sent
+(the current and the previous bit period are a break); otherwise its previous
+value is kept and the measurement is repeated after about 2 ms.
 
 CMPVREF is not enabled in the switch matrix, as it would
 share PIO0_6 with ADC_1 (PVB).
@@ -304,6 +305,24 @@ each bit period.
 
 Firmware bears the responsibility to convert the data to be sent into the
 appropriate timing values to use by the TIM1 channel for each bit.
+
+Implementation (module `remote`, standard mode): FTM1 runs at 30 MHz with
+MOD = 39999, i.e. T = 1.333 ms (48 kHz / 64), the channels in low-true
+edge-aligned PWM. A bit period starts at 10 V; from the match value CnV on, the
+MODx output raises the phantom voltage to 12 V: CnV = 5000 for a 1 (pulse of
+7/8 T), CnV = 35000 for a 0 (1/8 T), CnV > MOD for no pulse. A block (command
+byte, data byte, MSB first) takes 16 T and is followed by a break of 8 T. The
+counter overflow interrupt writes the match values for the next period. With
+FTMEN = 1, written CnV values are only loaded by PWM synchronization (UM11607,
+table 427): SYNCEN is set for the channel pairs, the enhanced synchronization
+is triggered by software (SYNCONF.SYNCMODE, SWWRBUF; SYNC.SWSYNC) and loads at
+the counter maximum, i.e. exactly at the period boundary. Without this, CnV
+writes have no effect.
+
+Verified with a CMD 42: direct command 2 (gain, mute) is accepted, also several
+blocks back to back. The phantom voltage measurement only samples a channel in
+a break (see "Other functions"), so the 12 V pulses don't cause a false
+PHANTOM_FAULT.
 
 ### Phase detection
 
@@ -928,6 +947,16 @@ masks in board control (see there). After reset, the masks are 0, so no
 changes are reported.
 
 ### Address 0x76 (Remote command buffer)
+
+Provisional interface, to be replaced by the buffer described below: a write
+transfer starts with the channel number (0..3), followed by pairs of command
+byte and data byte (AES42 annex A), each queued as one block for the channel
+(up to 16). An incomplete pair is ignored, as are blocks that don't fit, or that
+arrive while the channel doesn't transmit (it does with phantom power on in mode
+2). A read transfer returns for each channel the number of blocks not yet
+completely sent.
+
+Intended design:
 
 Each channel has a buffer of 64 bytes where commands are stored that are to be
 sent to the microphone via AES42 remote commands. The host can select if the
