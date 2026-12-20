@@ -28,6 +28,7 @@ REG_SRMASK = 0x04       # 8 bytes
 REG_MODE = 0x10         # one per channel
 REG_CSMASK = 0x14       # one per channel
 REG_UMASK = 0x18        # one per channel
+REG_VPHANTOM = 0x20    # one per channel, 0.1 V units
 REG_VERSION = 0x7F
 
 CHANNELS = "ABCD"
@@ -528,6 +529,19 @@ def cmd_reg(hat, args):
             print(f"{reg + i:02X}: {hexbytes(vals[i:i + 16])}")
 
 
+def cmd_voltage(hat, args):
+    chans = parse_channels(args.channel)
+    v = {ch: hat.board_read(REG_VPHANTOM + ch)[0] for ch in chans}
+    obj = {CHANNELS[ch]: v[ch] / 10 for ch in chans}
+    if args.json:
+        print(json.dumps(obj))
+    elif len(chans) == 1:
+        print(f"{v[chans[0]] / 10:.1f}")
+    else:
+        for c, x in obj.items():
+            print(f"{c}: {x:.1f} V")
+
+
 def cmd_version(hat, args):
     v = hat.board_read(REG_VERSION)[0]
     emit(args, {"version": v}, [str(v)])
@@ -548,6 +562,11 @@ def main(argv=None):
 
     s = sub.add_parser("version", help="firmware version")
     s.set_defaults(func=cmd_version)
+
+    s = sub.add_parser("voltage", help="phantom voltages (measured about once per second)",
+                       description="With a single channel, prints the bare value in volts.")
+    s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
+    s.set_defaults(func=cmd_voltage)
 
     s = sub.add_parser("status", help="read the service request status (0x75)")
     s.set_defaults(func=cmd_status)

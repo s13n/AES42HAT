@@ -13,6 +13,7 @@ export module boardctl;
 import i2c_tgt_drv;
 import channel;
 import svcreq;
+import phantom;
 
 /** AES42HAT specific register set for the host.
  *
@@ -28,6 +29,7 @@ import svcreq;
  *   end of the transfer.
  * - 0x14..0x17 Channel status change detection mask of channel A..D.
  * - 0x18..0x1B User data change detection mask of channel A..D.
+ * - 0x20..0x23 Phantom voltage of channel A..D in units of 0.1 V (read-only).
  * - 0x7F Firmware version.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback {
@@ -42,6 +44,7 @@ public:
         MODE = 0x10,        //!< One per channel
         CSMASK = 0x14,      //!< Channel status change detection mask, one per channel
         UMASK = 0x18,       //!< User data change detection mask, one per channel
+        VPHANTOM = 0x20,    //!< Phantom voltage, one per channel, 0.1 V units, read-only
         VERSION = 0x7F,
     };
 
@@ -61,7 +64,7 @@ public:
     uint8_t getTxByte() override;
     void putRxByte(uint8_t) override;
 
-    BoardControl(std::span<Channel> chans, ServiceRequest &sr);
+    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom);
 
 private:
     uint8_t read(uint8_t reg) const;
@@ -75,6 +78,7 @@ private:
     uint8_t uMask_[channels];   //!< User data change detection masks
     std::span<Channel> chans_;
     ServiceRequest &sr_;
+    PhantomMonitor &phantom_;
 };
 
 //!@}

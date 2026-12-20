@@ -58,6 +58,7 @@ target_sources(aes42hat PUBLIC
         clkmgr.cppm
         srcbus.cppm
         svcreq.cppm
+        phantom.cppm
         boardctl.cppm
 )
 
@@ -74,6 +75,7 @@ target_sources(aes42hat PUBLIC
     spi_queue.cpp
     srcbus.cpp
     svcreq.cpp
+    phantom.cpp
     boardctl.cpp
     src4392_drv.cpp 
     usart_drv.cpp

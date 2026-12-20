@@ -218,6 +218,18 @@ ADC (inputs ADC_0 .. ADC_3). It can report the values to the host via the I2C
 interface. A significant deviation from the nominal values of 10V or 12V
 indicates a hardware problem.
 
+The phantom voltage at the centre tap of each output transformer reaches the
+ADC through a divider of 48.7 kΩ and 12 kΩ (PVA..PVD), i.e. 12 V become
+2.37 V, and the range ends at about 16.7 V with VDDA = 3.3 V as reference.
+The wake-up timer, clocked from the low power oscillator, triggers a
+measurement about once per second (measured: every 1.06 s); a handler in
+thread context converts all four channels in one software triggered sequence.
+The results are available in board control registers 0x20..0x23 as 8-bit values
+in units of 0.1 V. Their accuracy depends on VDDA and the resistor tolerances,
+which is good enough to detect faults (measured: 10.0..10.1 V on all channels
+with phantom power on). CMPVREF is not enabled in the switch matrix, as it would
+share PIO0_6 with ADC_1 (PVB).
+
 Host communication, microphone synchronization and remote control are described
 below in their respective chapters.
 
@@ -812,6 +824,7 @@ register set is developed incrementally.
 | 0x10..0x13 | Mode of channel A..D, see below; takes effect at the end of the transfer |
 | 0x14..0x17 | Channel status change detection mask of channel A..D, see below |
 | 0x18..0x1B | User data change detection mask of channel A..D, see below |
+| 0x20..0x23 | Phantom voltage of channel A..D, in units of 0.1 V (read-only), see "Other functions" |
 | .... | ....                  |
 | 0x7F | Firmware Version      |
 

@@ -20,6 +20,7 @@ import clkmgr;
 import channel;
 import svcreq;
 import boardctl;
+import phantom;
 import lpc8.LPC865;
 import lpc8.LPC86x;
 
@@ -215,7 +216,10 @@ static Channel chan[4] = {
     { i_channel[3], srcbus, ftm0, pint, svcreq }
 };
 static Clkmgr clkmgr{pint, srcbus, 4};
-static BoardControl boardctl{ chan, svcreq };
+// The WKT runs from the low power oscillator (CLKSEL = 1), nominally 10 kHz
+// but with a wide tolerance; about one measurement per second is enough.
+static PhantomMonitor phantom{ i_ADC0, wkt, 10000 };
+static BoardControl boardctl{ chan, svcreq, phantom };
 
 // Operational parameters for target mode I2C0: addresses 0x70..0x77; those
 // without a callback (0x76 remote command buffer, 0x77 reserved) are NACKed.

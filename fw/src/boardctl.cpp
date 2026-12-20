@@ -56,6 +56,8 @@ uint8_t BoardControl::read(uint8_t reg) const {
         return csMask_[reg - CSMASK];
     case UMASK ... UMASK + channels - 1:
         return uMask_[reg - UMASK];
+    case VPHANTOM ... VPHANTOM + channels - 1:
+        return phantom_.voltage(reg - VPHANTOM);
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
         return sr_.mask(reg - SRMASK);
     case VERSION:
@@ -92,7 +94,7 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
     }
 }
 
-BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr)
+BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom)
     : addr_{0}
     , expectReg_{false}
     , mode_{}
@@ -101,6 +103,7 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr)
     , uMask_{}
     , chans_{chans}
     , sr_{sr}
+    , phantom_{phantom}
 {
 }
 

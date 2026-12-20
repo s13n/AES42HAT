@@ -153,7 +153,7 @@ inline int sysinit() {
     swm0.PINASSIGN7.set(0xFFFFFF0A);        // I2C0 I3C0
     swm0.PINASSIGN8.set(0xFFFF09FF);        // ACMP0 CLKOUT (on TP9) GPIO_INT_BMAT 
     swm0.FTM_PINASSIGN0.set(0x507FD431);    // FTM0/1
-    swm0.PINENABLE0.set(0xFFFF081F);        // enable ADC0..3, CLKIN, XTALIN, RESET and SWD
+    swm0.PINENABLE0.set(0xFFFF0A1F);        // enable ADC0..3, CLKIN, XTALIN, RESET and SWD (not CMPVREF)
 
     auto &inputmux = *i_INPUTMUX.registers; // INPUTMUX register set
 
