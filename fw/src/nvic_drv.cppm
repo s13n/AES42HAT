@@ -27,6 +27,18 @@ __attribute__((always_inline)) inline void wfe(void) {
 }
 
 
+/** Disables interrupts for its lifetime, restoring the previous state.
+ * Works in thread and interrupt context. */
+class IrqLock {
+public:
+    IrqLock() { asm volatile ("mrs %0, primask\n\tcpsid i" : "=r"(primask_) : : "memory"); }
+    ~IrqLock() { asm volatile ("msr primask, %0" : : "r"(primask_) : "memory"); }
+    IrqLock(IrqLock const &) =delete;
+    IrqLock &operator=(IrqLock const &) =delete;
+private:
+    uint32_t primask_;
+};
+
 class Interrupt {
     Interrupt(Interrupt &&) =delete;
 protected:

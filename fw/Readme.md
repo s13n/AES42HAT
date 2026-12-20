@@ -185,10 +185,10 @@ comparison detects all changes accumulated in the meantime (a change that was
 reverted in the meantime is not seen). Suspension may be explicit (a hold bit
 per channel, set and cleared by the host, which allows consistent reads across
 several I2C transactions) or implicit (for the duration of an I2C transaction to
-the channel's address); this is yet to be decided.
+the channel's address). Implicit suspension was chosen: a consistent set of C
+and U data is read in a single I2C transaction.
 
-The implementation (module `srcbus`, used by `Channel` and `Clkmgr`) currently
-suspends implicitly, for the duration of an I2C transaction to the channel.
+The implementation is in module `srcbus`, used by `Channel` and `Clkmgr`.
 
 Each receive sequence starts by reading the receiver status registers
 0x13..0x15. This also clears the receive interrupt (RBTI, configured level
@@ -460,6 +460,68 @@ target addresses are chosen to be compatible with the I2C mode of the SRC4392.
 The control processor arbitrates between its own accesses to the transceiver
 chips, and those by the host processor.
 
+The I2C target answers the whole range 0x70..0x77 with one address comparator
+in range mode. Addresses without a function (currently 0x76 and 0x77) are
+NACKed.
+
+#### Interleaving with the SPI traffic
+
+The I2C side never starts an SPI transfer itself, and never waits for one. It
+only works on the host side images (see "SPI side and host side buffers"), and
+requests SPI sequences from the bus arbitration:
+
+- Reads are always served from the host side image. Fetching a value via SPI
+  while the host waits would mean stretching the I2C clock for up to the
+  duration of a transmit sequence (some 175 µs). The I2C controller of the
+  Pi 5 (in the RP1) handles clock stretching properly, but the BCM2835
+  controller of older models doesn't. A partly populated board with one stereo
+  channel may well be used with older models, so long clock stretching is
+  avoided.
+- Writes change the host side image. At the end of the I2C transfer, a register
+  write sequence is requested for the chip. Several transfers in a row coalesce,
+  since a pending request isn't queued twice.
+
+The I2C block of the LPC865 has no automatic acknowledge: after every byte it
+holds SCL low until the interrupt service routine has dealt with the byte. A
+short clock stretch per byte is therefore unavoidable. Keeping the latency of
+the I2C interrupt low limits it. Should this cause trouble with the BCM2835,
+the bit-banged `i2c-gpio` driver of Linux, which supports clock stretching, is
+the remedy.
+
+#### Who controls the SRC4392
+
+A passthrough flag in the mode register of each channel (board control 0x74,
+registers 0x10..0x13) decides whether the control registers (page 0) of the
+channel's SRC4392 are under control of the host or of the controller:
+
+- **Controller** (default): host writes to page 0 are ignored. The controller
+  configures the chips according to the operating mode set via board control.
+- **Host**: host writes to page 0 go to the chips unchanged, without any
+  attempt to merge them with the controller's configuration. It is up to the
+  host (e.g. the device tree for the Linux driver) to set up a sensible
+  configuration. This includes the interrupt configuration the controller
+  relies on for fetching the received C and U data. When control is handed
+  back to the controller, it restores its own configuration.
+
+Exceptions in either mode: the RESET bit of register 0x01 is never passed on to
+the chip, since the control processor writes all page 0 registers in one
+sequence, and a reset in the middle of it would leave the chip and the image
+out of step. Writes to page 2 (transmit C and U data) are always accepted,
+writes to page 1 (receive C and U data) never. Reads are possible in either
+mode.
+
+The Linux driver (`sound/soc/codecs/src4xxx*.c`) uses page 0 only (regmap with
+`max_register = 0x33`) and accesses single registers. It hardly reads back,
+since it caches the non-volatile registers, assuming reset defaults for those
+it hasn't written.
+
+#### Consistency
+
+The host suspends the copying between SPI side and host side buffers of a
+channel implicitly, for the duration of an I2C transfer to the channel's
+address. A consistent set of C and U data is therefore obtained by reading it
+in a single I2C transfer (page 1, auto-increment).
+
 ### UART communication
 
 The UART interface is used for microphone remote control and console mode. One
@@ -715,17 +777,44 @@ normal functions thereafter.
 
 ### Addresses 0x70 .. 0x73 (SRC4392 passthrough)
 
+The register model is that of the SRC4392 in I2C mode: the first byte of a
+write transfer is the register address, with the MSB as auto-increment (INC)
+bit. Register 0x7F selects the page (0: control registers 0x01..0x33, 1: receive
+C and U data, 2: transmit C and U data). See "Who controls the SRC4392" for
+which writes take effect.
+
 ### Address 0x74 (Board control)
 
 Board control functions are serviced by the control processor, independently of
 the SRC4392 chips. The host processor will normally only need to access this,
 and leave SRC4392 handling to the control processor.
 
+The first byte of a write transfer is the register address (the MSB is
+ignored). The address always increments after each data byte, and wraps from
+0x7F to 0x00. Unassigned registers read as 0, writes to them are ignored. The
+register set is developed incrementally.
+
 | Addr | Register description  |
 |------| --------------------- |
-| 0x00 | Reset, Initialization |
+| 0x00 | Reset, Initialization (not yet assigned) |
+| 0x04..0x07 | Service request mask, LSB first; reset value 0x80000000. Writing it clears the RESTARTED bit |
+| 0x10..0x13 | Mode of channel A..D, see below; takes effect at the end of the transfer |
 | .... | ....                  |
 | 0x7F | Firmware Version      |
+
+Channel mode register bits (EXTLOOP and INTLOOP are only stored so far).
+PHANTOM and REMOTE drive the ENx and M3x signals through GPO1 and GPO2 of the
+channel's SRC4392 (high = 1), but only while the controller is in control;
+under host control (PASSTHRU) the GPO registers are up to the host. After
+reset, phantom power is off and mode 2 is selected.
+
+| Bit | Name | Meaning when 1 |
+|-----|------|----------------|
+| 0 | PASSTHRU | SRC4392 control registers under host control |
+| 1 | EXTLOOP | External loopback: the transmitter outputs the received signal |
+| 2 | INTLOOP | Internal loopback: the Pi receives its own I2S output |
+| 3 | PHANTOM | Phantom power on (ENx, GPO1) |
+| 4 | REMOTE | Remote control in mode 3 instead of mode 2 (M3x, GPO2); only relevant with phantom power on |
 
 ### Address 0x75 (Service request status)
 
@@ -737,9 +826,25 @@ Bits in the service request status remain set until the function they're
 representing is serviced.
 
 Simple read transfers are used to read the service request word, which contains
-bits to indicate particular service requests, like follows:
+bits to indicate particular service requests. The word has 32 bits and is sent
+least significant byte first; the host may read fewer bytes, further bytes read
+as 0. The bytes are a snapshot taken when the address byte arrives.
 
-TBC
+Bits are cleared implicitly when the host services the corresponding function.
+They can also be cleared explicitly by a write transfer to 0x75 (again without
+register address): each bit written as 1 is cleared, least significant byte
+first.
+
+The REQ/ISP line is pulled low while `status & mask` is non-zero, and released
+otherwise; it is never driven high, as it doubles as ISP entry input.
+
+| Bit | Meaning | Implicitly cleared by |
+|-----|---------|-----------------------|
+| 0..3 | Received C or U data of channel A..D changed | Reading page 1 of that channel |
+| 31 | RESTARTED: the firmware has started | Writing the service request mask |
+
+The comparison for bits 0..3 doesn't use a byte mask yet, so a source whose U
+data changes with every block sets the bit continuously.
 
 ### Address 0x76 (Remote command buffer)
 
@@ -757,3 +862,7 @@ Selecting repeated transmission allows microphone settings to be sent
 repeatedly, so that commands issued to the microphone in a different way (e.g.
 acoustically) are overridden. If that isn't desired, don't select repeated
 transmission.
+
+### Address 0x77 (reserved)
+
+No function is assigned yet for this address.

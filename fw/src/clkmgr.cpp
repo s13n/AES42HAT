@@ -25,7 +25,6 @@ Clkmgr::Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq)
 
 
 void ChannelManagement::act() {
-    print("%");
     for (unsigned i = 0; i < 4; ++i)
         channels_[i].updateSrcCtrl();
 }

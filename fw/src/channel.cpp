@@ -8,12 +8,10 @@ module;
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include "externs.h"
 module channel;
 
 
 bool Channel::select(uint8_t tgt) {
-    print("S");
     if ((tgt >> 1) != (0x70 + in_.in.addr))
         return false;
     expectReg_ = !(tgt & 0x01);
@@ -22,8 +20,11 @@ bool Channel::select(uint8_t tgt) {
 }
 
 void Channel::deselect() {
-    print("D\n");
     suspended_ = false;
+    if (cuRead_) {
+        cuRead_ = false;
+        sr_.clear(ServiceRequest::cuChanged(in_.in.addr));
+    }
     if (pg0wb_) {
         pg0wb_ = false;
         bus_.requestRegWrite(in_.in.addr);
@@ -31,15 +32,15 @@ void Channel::deselect() {
 }
 
 uint8_t Channel::getTxByte() {
-    print("T");
     std::byte *ptr = src_.getPtr(addr_ & 0x7F, page_);
+    if ((addr_ & 0x7F) != 0x7F && (uint8_t(page_) & 0x03) == 0x01)
+        cuRead_ = true;
     if (bool inc = addr_ & 0x80)
         addr_ = (addr_ + 1) | 0x80;
     return ptr ? uint8_t(*ptr) : 0;
 }
 
 void Channel::putRxByte(uint8_t val) {
-    print("R");
     if (expectReg_) {
         addr_ = val;
         expectReg_ = false;
@@ -49,15 +50,51 @@ void Channel::putRxByte(uint8_t val) {
     std::byte *ptr = src_.getPtr(reg, page_);
     if (bool inc = addr_ & 0x80)
         addr_ = (addr_ + 1) | 0x80;
-    if (ptr) {
-        *ptr = std::byte(val);
-        if (reg == 0x7F)
-            return;             // page selection only
-        if (uint8_t(page_) == 0x00)
-            pg0wb_ = true;
-        if (uint8_t(page_) == 0x02)
-            txDirty_ = true;
+    if (!ptr)
+        return;
+    if (reg == 0x7F) {
+        *ptr = std::byte(val);  // page selection
+        return;
     }
+    switch (uint8_t(page_) & 0x03) {
+    case 0x00:                  // control registers: only under host control
+        if (!hostCtl_)
+            return;
+        if (reg == 0x01)
+            val &= 0x7F;        // RESET isn't passed on
+        *ptr = std::byte(val);
+        pg0wb_ = true;
+        break;
+    case 0x02:                  // transmit C/U data
+        *ptr = std::byte(val);
+        txDirty_ = true;
+        break;
+    default:                    // receive C/U data is read-only
+        break;
+    }
+}
+
+void Channel::applyGpo() {
+    auto regs = src_.regs();
+    regs[0x1B - 1] = std::byte(phantom_ ? 0x01 : 0x00);    // GPO1 = ENx: high or low
+    regs[0x1C - 1] = std::byte(mode3_ ? 0x01 : 0x00);      // GPO2 = M3x: high or low
+}
+
+void Channel::setMode(bool host, bool phantom, bool mode3) {
+    bool changed = phantom != phantom_ || mode3 != mode3_;
+    phantom_ = phantom;
+    mode3_ = mode3;
+    if (host != hostCtl_) {
+        hostCtl_ = host;
+        if (host)
+            return;
+        src_.updateRegs(in_.init);  // back to the controller: restore its configuration
+        changed = true;
+    }
+    if (host || !changed)
+        return;
+    applyGpo();
+    bus_.requestRegWrite(in_.in.addr);
 }
 
 void Channel::isr() {
@@ -74,8 +111,10 @@ void Channel::rxDone(SrcBus::RxBlock const &blk) {
     if (!suspended_) {
         auto cs = src_.updateCS(std::as_bytes(std::span(blk.cs)));
         auto u = src_.updateU(std::as_bytes(std::span(blk.u)));
-        if (cs || u)
+        if (cs || u) {
             ++changes_;
+            sr_.set(ServiceRequest::cuChanged(in_.in.addr));
+        }
         auto regs = src_.regs();
         for (unsigned i = 0; i < 3; ++i)
             regs[0x13 - 1 + i] = std::byte(blk.status[i]);  // receiver status 0x13..0x15
@@ -101,22 +140,28 @@ void Channel::regPrepare(SrcBus::RegBlock &blk) {
         blk[i] = uint8_t(regs[i]);
 }
 
-Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint)
+Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint, ServiceRequest &sr)
     : addr_{0}
     , expectReg_{false}
     , page_{0}
     , suspended_{false}
     , pg0wb_{false}
     , txDirty_{true}
+    , hostCtl_{false}
+    , cuRead_{false}
+    , phantom_{false}
+    , mode3_{false}
     , delta_{0}
     , changes_{0}
     , in_{in}
     , bus_{bus}
     , ftm_{ftm}
     , pint_{pint}
+    , sr_{sr}
     , src_{in.in}
 {
     src_.updateRegs(in_.init);
+    applyGpo();                 // phantom power off, mode 2
     bus_.attach(in_.in.addr, this);
     pint_.attach(in_.irq, 4, *this);
 }

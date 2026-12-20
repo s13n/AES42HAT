@@ -65,12 +65,7 @@ lpc865::I2cTarget::I2cTarget(Intgr const &in, Exception ex, Parameters const &pa
     , in_{in}
     , par_{par}
 {
-    // Check if the callback list matches the slave addresses
-    size_t n = par.qmode ? par.qual0 - par.addr0 + 1 : 1U << std::popcount(par.qual0);
-    n = (par.dis0 ? 0 : n) + !par.dis1 + !par.dis1 + !par.dis1;
-    if (par.callbacks.size() != n)
-        return;
-
+    // Addresses for which no callback accepts the selection are NACKed.
     insert(ex);
 
     auto &hw = *in_.registers;

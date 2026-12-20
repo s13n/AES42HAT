@@ -18,6 +18,8 @@ import spi_drv;
 import handler;
 import clkmgr;
 import channel;
+import svcreq;
+import boardctl;
 import lpc8.LPC865;
 import lpc8.LPC86x;
 
@@ -201,25 +203,30 @@ static Pint pint{ i_PINT, {                 // Pin interrupt driver
 static Ftm ftm0{ i_FTM0, nvicException(Connection::FTM0_FTM), ftm0par };    // Wordclock phase measurements
 static Ftm ftm1{ i_FTM1, nvicException(Connection::FTM1_FTM), ftm1par };    // Mode 2 remote control pulse generation
 static Wkt wkt{ i_WKT, nvicException(Connection::WKT_WKT), {1, 0} };
+void setServiceRequest(bool on);
+
+static ServiceRequest svcreq{ setServiceRequest };  // REQ/ISP line and service request status
 static SrcBus srcbus{ i_SPI0, dma };        // SRC4392 control communication via SPI0
 static Spi spi1{ i_SPI1, nvicException(Connection::SPI1_SPI), nullptr };    // Wordclock generation
 static Channel chan[4] = {
-    { i_channel[0], srcbus, ftm0, pint },
-    { i_channel[1], srcbus, ftm0, pint },
-    { i_channel[2], srcbus, ftm0, pint },
-    { i_channel[3], srcbus, ftm0, pint }
+    { i_channel[0], srcbus, ftm0, pint, svcreq },
+    { i_channel[1], srcbus, ftm0, pint, svcreq },
+    { i_channel[2], srcbus, ftm0, pint, svcreq },
+    { i_channel[3], srcbus, ftm0, pint, svcreq }
 };
 static Clkmgr clkmgr{pint, srcbus, 4};
+static BoardControl boardctl{ chan, svcreq };
 
-// Operational parameters for target mode I2C0
+// Operational parameters for target mode I2C0: addresses 0x70..0x77; those
+// without a callback (0x76 remote command buffer, 0x77 reserved) are NACKed.
 static I2cTarget::Parameters const p_I2C0 = {
     .addr0 = 0x70,
     .dis1 = 1,
     .dis2 = 1,
     .dis3 = 1,
     .qmode = 1,
-    .qual0 = 0x73,
-    .callbacks = { &chan[0], &chan[1], &chan[2], &chan[3] }
+    .qual0 = 0x77,
+    .callbacks = { &chan[0], &chan[1], &chan[2], &chan[3], &boardctl, &svcreq }
 };
 
 static I2cTarget i2c0{ i_I2C0, nvicException(Connection::I2C0_I2C), p_I2C0 };  // Host communication in target mode
@@ -227,6 +234,17 @@ static I2cTarget i2c0{ i_I2C0, nvicException(Connection::I2C0_I2C), p_I2C0 };  /
 void print(std::string_view buf) {
     do buf.remove_prefix(usart0.send(buf.data(), buf.size()));
     while (!buf.empty());
+}
+
+/** Drive the REQ/ISP line (PIO0_12): low while requesting service, else
+ * released. It is never driven high, since the host uses it as ISP input. */
+void setServiceRequest(bool on) {
+    auto &gpio = *i_GPIO.registers;
+    gpio.B[0].B_[12].set(0);
+    if (on)
+        gpio.DIRSET[0].set(1 << 12);
+    else
+        gpio.DIRCLR[0].set(1 << 12);
 }
 
 void setActivityLED(bool act) {

@@ -1,0 +1,76 @@
+/** @file
+ * Board control, I2C target address 0x74.
+ *
+ * @addtogroup AES42HAT_host
+ * @ingroup AES42HAT
+ * @{
+ */
+
+module;
+#include <cstdint>
+#include <span>
+export module boardctl;
+import i2c_tgt_drv;
+import channel;
+import svcreq;
+
+/** AES42HAT specific register set for the host.
+ *
+ * The first byte of a write transfer is the register address (7 bits, the
+ * MSB is ignored). The address increments after every data byte, in reads
+ * and writes, and wraps from 0x7F to 0x00. Reading an unassigned register
+ * returns 0, writing it has no effect.
+ *
+ * Register map (see the firmware Readme, "Address 0x74 (Board control)"):
+ * - 0x04..0x07 Service request mask, least significant byte first. Writing
+ *   it clears ServiceRequest::restarted.
+ * - 0x10..0x13 Mode of channel A..D, see the Mode bits. Takes effect at the
+ *   end of the transfer. PASSTHRU, PHANTOM and REMOTE act; EXTLOOP and
+ *   INTLOOP are only stored so far.
+ * - 0x7F Firmware version.
+ */
+export class BoardControl : public lpc865::I2cTarget::Callback {
+public:
+    static constexpr uint8_t address = 0x74;
+    static constexpr uint8_t firmwareVersion = 0x01;
+
+    static constexpr unsigned channels = 4;
+
+    enum Reg : uint8_t {
+        SRMASK = 0x04,      //!< 4 bytes
+        MODE = 0x10,        //!< One per channel
+        VERSION = 0x7F,
+    };
+
+    /** Bits in the channel mode registers. */
+    enum Mode : uint8_t {
+        PASSTHRU = 0x01,    //!< SRC4392 control registers under host control
+        EXTLOOP = 0x02,     //!< External loopback: transmitter outputs the received signal
+        INTLOOP = 0x04,     //!< Internal loopback: the Pi receives its own I2S output
+        PHANTOM = 0x08,     //!< Phantom power on
+        REMOTE = 0x10,      //!< Remote control: 0 = mode 2, 1 = mode 3
+        MODEMASK = 0x1F,
+    };
+
+    bool select(uint8_t) override;
+    void deselect() override;
+    uint8_t getTxByte() override;
+    void putRxByte(uint8_t) override;
+
+    BoardControl(std::span<Channel> chans, ServiceRequest &sr);
+
+private:
+    uint8_t read(uint8_t reg) const;
+    void write(uint8_t reg, uint8_t val);
+
+    uint8_t addr_;          //!< Current register address
+    bool expectReg_;        //!< True when expecting the register address byte
+    bool maskWritten_;      //!< Service request mask written in this transfer
+    uint8_t mode_[channels];    //!< Channel modes as in effect
+    uint8_t newMode_[channels]; //!< Channel modes as written by the host
+    uint32_t newMask_;      //!< Service request mask being written
+    std::span<Channel> chans_;
+    ServiceRequest &sr_;
+};
+
+//!@}
