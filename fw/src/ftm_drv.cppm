@@ -63,6 +63,27 @@ public:
 
     void setModulusDelta(int16_t delta);
 
+    /** Client called directly in interrupt context on counter overflow. */
+    class Client {
+    protected:
+        ~Client() =default;
+    public:
+        virtual void overflow() =0;
+    };
+
+    /** Set the overflow client (nullptr: none), enabling the interrupt. */
+    void setClient(Client *client);
+
+    /** Request loading of the match values written since the last call.
+     *
+     * Only with Parameters::sync: match values (CnV) written with setMatch()
+     * go to a buffer, and are loaded at the next counter maximum (MOD) after
+     * this call, i.e. at the start of the next period, for all channels
+     * together. Without synchronization the FTM never loads them in this
+     * configuration (FTMEN = 1).
+     */
+    void sync();
+
     /** Operating mode of a capture/compare channel.
      *
      * Note that combine mode can only selected on an even numbered channel. It uses the
@@ -87,6 +108,7 @@ public:
         uint16_t updn:1;    //!< 1: Counter counts up and down (PWM is center-aligned)
         uint16_t ovint:1;   //!< Counter overflow interrupt enable
         uint16_t rlint:1;   //!< Counter reload interrupt enable
+        uint16_t sync:1;    //!< Match values loaded by software synchronization, see sync()
         uint16_t init;      //!< Counter initial value
         uint16_t mod;       //!< Counter modulus (value where it resets)
         uint16_t hcyc;      //!< Half cycle reload value (= reload opportunity)
@@ -107,6 +129,7 @@ private:
     lpc8::FTM::Intgr const &in_;
     Handler *overflow_;
     Handler *reload_;
+    Client *client_;
 };
 
 } // namespace

@@ -40,6 +40,19 @@ void lpc865::Ftm::setHandlers(Handler *overflow, Handler *reload) {
     hw.SC = sc;
 }
 
+void lpc865::Ftm::setClient(Client *client) {
+    auto &hw = *in_.registers;
+    client_ = client;
+    auto sc = hw.SC.get();
+    sc.TOIE = client != nullptr || overflow_ != nullptr;
+    hw.SC = sc;
+}
+
+void lpc865::Ftm::sync() {
+    auto &hw = *in_.registers;
+    hw.SYNC = SYNC{ .CNTMAX = 1, .SWSYNC = 1 };
+}
+
 void lpc865::Ftm::setModulusDelta(int16_t delta) {
     auto &hw = *in_.registers;
     hw.MOD = uint16_t(mod_ + delta);
@@ -50,6 +63,7 @@ lpc865::Ftm::Ftm(Intgr const &in, Exception ex, Parameters const &par)
     , in_{in}
     , overflow_{nullptr}
     , reload_{nullptr}
+    , client_{nullptr}
 {
     static constexpr C_SC cscTbl[] = {
         { .ELSA = 0, .ELSB = 0, .MSA = 0, .MSB = 0 },   // off
@@ -92,6 +106,14 @@ lpc865::Ftm::Ftm(Intgr const &in, Exception ex, Parameters const &par)
             comb |= compMask;
         }
     }
+    if (par.sync) {
+        // CnV synchronization for all channel pairs (UM11607 24.8.12.6): enhanced
+        // PWM synchronization, by software trigger, loading at the counter maximum
+        comb |= std::bit_cast<uint32_t>(COMBINE{ .SYNCEN0 = 1, .SYNCEN1 = 1, .SYNCEN2 = 1 });
+        hw.SYNCONF = SYNCONF{ .SYNCMODE = 1, .SWWRBUF = 1 };
+        hw.SYNC = SYNC{ .CNTMAX = 1 };
+    }
+    hw.COMBINE = comb;
     hw.SC = std::bit_cast<uint32_t>(sc) | pwmen;
     hw.OUTINIT = oinit;
     hw.POL = pol;
@@ -102,9 +124,13 @@ lpc865::Ftm::Ftm(Intgr const &in, Exception ex, Parameters const &par)
 void lpc865::Ftm::isr() {
     auto &hw = *in_.registers;
     auto sc = hw.SC.get();
-    if (overflow_ && sc.TOF) {
+    if ((overflow_ || client_) && sc.TOF) {
         sc.TOF = 0;
-        overflow_->post();
+        hw.SC = sc;             // clear TOF first: the client may take a while
+        if (client_)
+            client_->overflow();
+        if (overflow_)
+            overflow_->post();
     }
     if (reload_ && sc.RF) {
         sc.RF = 0;
