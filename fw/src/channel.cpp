@@ -22,8 +22,8 @@ bool Channel::select(uint8_t tgt) {
 void Channel::deselect() {
     suspended_ = false;
     if (cuRead_) {
-        cuRead_ = false;
-        sr_.clear(ServiceRequest::cuChanged(in_.in.addr));
+        sr_.clear(ServiceRequest::channel(in_.in.addr), cuRead_);
+        cuRead_ = 0;
     }
     if (pg0wb_) {
         pg0wb_ = false;
@@ -33,8 +33,8 @@ void Channel::deselect() {
 
 uint8_t Channel::getTxByte() {
     std::byte *ptr = src_.getPtr(addr_ & 0x7F, page_);
-    if ((addr_ & 0x7F) != 0x7F && (uint8_t(page_) & 0x03) == 0x01)
-        cuRead_ = true;
+    if (ptr && (addr_ & 0x7F) != 0x7F && (uint8_t(page_) & 0x03) == 0x01)
+        cuRead_ |= (addr_ & 0x40) ? ServiceRequest::U_CHANGED : ServiceRequest::CS_CHANGED;
     if (bool inc = addr_ & 0x80)
         addr_ = (addr_ + 1) | 0x80;
     return ptr ? uint8_t(*ptr) : 0;
@@ -138,7 +138,8 @@ void Channel::rxDone(SrcBus::RxBlock const &blk) {
         auto u = src_.updateU(std::as_bytes(std::span(blk.u)));
         if (cs || u) {
             ++changes_;
-            sr_.set(ServiceRequest::cuChanged(in_.in.addr));
+            sr_.set(ServiceRequest::channel(in_.in.addr),
+                    (cs ? ServiceRequest::CS_CHANGED : 0) | (u ? ServiceRequest::U_CHANGED : 0));
         }
         auto regs = src_.regs();
         for (unsigned i = 0; i < 3; ++i)
@@ -173,7 +174,7 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , pg0wb_{false}
     , txDirty_{true}
     , hostCtl_{false}
-    , cuRead_{false}
+    , cuRead_{0}
     , mode_{}
     , delta_{0}
     , changes_{0}

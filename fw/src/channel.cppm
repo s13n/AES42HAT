@@ -97,6 +97,7 @@ public:
      */
     void setMode(Mode const &mode);
 
+
     /** Write the cached register data to the SRC chip */
     void updateSrcCtrl() {
         bus_.requestRegWrite(in_.in.addr);
@@ -116,7 +117,7 @@ private:
     bool volatile pg0wb_;       //!< Page 0 (Control registers) needs writing back to chip
     bool volatile txDirty_;     //!< Page 2 (DIT CS&U data) changed by the host
     bool volatile hostCtl_;     //!< Control registers are under host control (passthrough)
-    bool cuRead_;               //!< Host read page 1 data in the current transfer
+    uint8_t cuRead_;            //!< Service request bits for page 1 data read in the current transfer
     Mode mode_;                 //!< Channel mode as set via board control
     int16_t delta_;             //!< Timestamp difference relative to BLS pulse
     uint32_t changes_;          //!< Received blocks whose C or U data differed from the previous one

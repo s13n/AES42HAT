@@ -22,8 +22,8 @@ import svcreq;
  * returns 0, writing it has no effect.
  *
  * Register map (see the firmware Readme, "Address 0x74 (Board control)"):
- * - 0x04..0x07 Service request mask, least significant byte first. Writing
- *   it clears ServiceRequest::restarted.
+ * - 0x04..0x0B Service request mask, one byte per status byte (see
+ *   ServiceRequest).
  * - 0x10..0x13 Mode of channel A..D, see the Mode bits. Takes effect at the
  *   end of the transfer.
  * - 0x7F Firmware version.
@@ -36,7 +36,7 @@ public:
     static constexpr unsigned channels = 4;
 
     enum Reg : uint8_t {
-        SRMASK = 0x04,      //!< 4 bytes
+        SRMASK = 0x04,      //!< 8 bytes, one per service request status byte
         MODE = 0x10,        //!< One per channel
         VERSION = 0x7F,
     };
@@ -65,10 +65,8 @@ private:
 
     uint8_t addr_;          //!< Current register address
     bool expectReg_;        //!< True when expecting the register address byte
-    bool maskWritten_;      //!< Service request mask written in this transfer
     uint8_t mode_[channels];    //!< Channel modes as in effect
     uint8_t newMode_[channels]; //!< Channel modes as written by the host
-    uint32_t newMask_;      //!< Service request mask being written
     std::span<Channel> chans_;
     ServiceRequest &sr_;
 };

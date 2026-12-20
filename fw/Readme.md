@@ -430,7 +430,7 @@ monitored via reading of registers, using the I2C protocol in the usual way.
 
 When the AES42HAT requests the attention of the host processor, it pulls the
 REQ/ISP signal low until the host processor services the request. The host
-processor would typically react by reading a service request status word via
+processor would typically react by reading the service request status via
 I2C, which allows it to identify the nature of the request, and service it
 accordingly.
 
@@ -808,7 +808,7 @@ register set is developed incrementally.
 | Addr | Register description  |
 |------| --------------------- |
 | 0x00 | Reset, Initialization (not yet assigned) |
-| 0x04..0x07 | Service request mask, LSB first; reset value 0x80000000. Writing it clears the RESTARTED bit |
+| 0x04..0x0B | Service request mask, one byte per service request status byte (see 0x75); reset value 0x01 in byte 0, else 0 |
 | 0x10..0x13 | Mode of channel A..D, see below; takes effect at the end of the transfer |
 | .... | ....                  |
 | 0x7F | Firmware Version      |
@@ -834,33 +834,51 @@ to the local clock.
 
 ### Address 0x75 (Service request status)
 
-This address needs no register address to be sent. The service request status is
-a bitmap that has a bit for each potential service request. As long as there are
-unmasked bits set to one in this status word, the REQ signal to the host
-processor will be active. The mask is located in the board control register set.
-Bits in the service request status remain set until the function they're
-representing is serviced.
+This address needs no register address to be sent. The service request status
+consists of 8 bytes, read in a simple read transfer. Every transfer starts at
+byte 0, and the host reads only as many bytes as it is interested in. Bytes
+beyond the eighth read as 0; it is always up to the host to end the transfer,
+the target doesn't terminate it. The bytes are a snapshot taken when the address
+byte arrives.
 
-Simple read transfers are used to read the service request word, which contains
-bits to indicate particular service requests. The word has 32 bits and is sent
-least significant byte first; the host may read fewer bytes, further bytes read
-as 0. The bytes are a snapshot taken when the address byte arrives.
+Byte 0 holds the global status bits:
 
-Bits are cleared implicitly when the host services the corresponding function.
-They can also be cleared explicitly by a write transfer to 0x75 (again without
-register address): each bit written as 1 is cleared, least significant byte
-first.
+| Bit | Name | Meaning |
+|-----|------|---------|
+| 0 | RESTARTED | The firmware was restarted since the last reading of byte 0 |
+| 1 | ERROR | Error detected |
+| 2 | — | Reserved |
+| 3 | CONTROLLER | Controller request |
+| 4..7 | CHANNEL A..D | Channel A..D request |
 
-The REQ/ISP line is pulled low while `status & mask` is non-zero, and released
-otherwise; it is never driven high, as it doubles as ISP entry input.
+The following bytes each correspond to a bit in byte 0, in the same order, and
+give details about the source(s) of the request: byte 1 error, byte 2 reserved,
+byte 3 controller, bytes 4..7 channel A..D. RESTARTED has no detail byte. A
+detail byte of 0 means "no request" or "no error". Bits 1..7 of byte 0 are set
+exactly when the corresponding detail byte is non-zero, so the two are always
+consistent.
 
-| Bit | Meaning | Implicitly cleared by |
-|-----|---------|-----------------------|
-| 0..3 | Received C or U data of channel A..D changed | Reading page 1 of that channel |
-| 31 | RESTARTED: the firmware has started | Writing the service request mask |
+Bits are cleared implicitly: RESTARTED when byte 0 is read, detail bits when
+the host services the corresponding function. They can also be cleared
+explicitly by a write transfer to 0x75 (again without register address): each
+bit written as 1 is cleared, the bytes in the same order. Bits 1..7 of byte 0
+can't be cleared on their own, as they follow the detail bytes.
 
-The comparison for bits 0..3 doesn't use a byte mask yet, so a source whose U
-data changes with every block sets the bit continuously.
+The REQ/ISP line is pulled low while any status bit is set whose bit in the
+service request mask (board control 0x04..0x0B, same layout) is set, and
+released otherwise; it is never driven high, as it doubles as ISP entry input.
+In mask byte 0, only bit 0 (RESTARTED) counts. After reset, only RESTARTED is
+unmasked.
+
+Detail bits defined so far:
+
+| Byte | Bit | Meaning | Implicitly cleared by |
+|------|-----|---------|-----------------------|
+| 4..7 | 0 | CS_CHANGED: received channel status data of the channel changed | Reading channel status data of that channel (page 1, 0x00..0x2F) |
+| 4..7 | 1 | U_CHANGED: received user data of the channel changed | Reading user data of that channel (page 1, 0x40..0x6F) |
+
+The comparison doesn't use a byte mask yet, so a source whose C or U data
+changes with every block sets the bit continuously.
 
 ### Address 0x76 (Remote command buffer)
 
