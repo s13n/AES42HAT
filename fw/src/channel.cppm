@@ -114,6 +114,10 @@ public:
 
     uint32_t changes() const { return changes_; }
 
+    /** True if the received channel status of the right subchannel indicates
+     * user data per IEC 62537, as a microphone in (Schoeps) console mode does. */
+    bool consoleMode() const;
+
     Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint, ServiceRequest &sr);
 
 private:

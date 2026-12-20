@@ -12,6 +12,7 @@ export module remote;
 import ftm_drv;
 import i2c_tgt_drv;
 import usart_drv;
+import console;
 
 /** Mode 2 remote control pulse generation for the four channels.
  *
@@ -32,7 +33,7 @@ import usart_drv;
  * 2. The command buffer, sent once after the host has written it.
  * 3. Console data from the host UART, for the channel selected as console
  *    target: console sequences of command 33 (command byte 0x33, see
- *    remote.cpp) followed by up to 16 data bytes (Schoeps console mode). When
+ *    remote.cpp) followed by up to maxConsole data bytes (Schoeps console mode). When
  *    the target changes, the previous target gets command 34 (0x34) with data
  *    byte 0, which ends console mode.
  * 4. The command buffer, sent periodically (REPEAT set); it pauses while
@@ -53,7 +54,12 @@ public:
     static constexpr unsigned channels = 4;
     static constexpr uint8_t address = 0x76;
     static constexpr unsigned bufferSize = 64;      //!< Bytes per channel
-    static constexpr unsigned maxConsole = 16;      //!< Data bytes per console sequence
+    /** Data bytes per console sequence. Schoeps console mode allows any
+     * number, but the CMD 42 receives frames longer than 16 bits (command
+     * byte and one data byte) only partly correctly: from the 17th bit on,
+     * zeros turn into ones, independent of the bit rate (cause not yet clear,
+     * see the firmware Readme). */
+    static constexpr unsigned maxConsole = 1;
     static constexpr int noConsole = -1;
 
     /** Enable or disable transmission (phantom power on, mode 2). Disabling
@@ -64,7 +70,9 @@ public:
     /** Send the buffer periodically instead of once per write transfer. */
     void setRepeat(unsigned ch, bool on);
 
-    /** Select the channel that receives console data, or noConsole. */
+    /** Select the console target: the channel that receives the console
+     * data from the host UART, and whose console output goes there; or
+     * noConsole. */
     void setConsole(int ch);
     int console() const { return console_; }
 
@@ -87,7 +95,7 @@ public:
 
     void received(uint8_t) override;
 
-    RemoteControl(lpc865::Ftm &ftm, lpc865::Usart &uart);
+    RemoteControl(lpc865::Ftm &ftm, lpc865::Usart &uart, ConsoleOutput &output);
 
 private:
     static constexpr unsigned slots = bufferSize / 2;
@@ -118,6 +126,7 @@ private:
 
     lpc865::Ftm &ftm_;
     lpc865::Usart &uart_;
+    ConsoleOutput &output_;
     Tx tx_[channels] = {};
     uint8_t buf_[channels][bufferSize];
 

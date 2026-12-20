@@ -462,6 +462,24 @@ the U-bit, respectively, a situation is created where UART1 can be directly used
 to receive the signal in synchronous mode. This saves considerable CPU power by
 using the UART hardware intelligently.
 
+This is the method implemented (module `console`). GPO3 outputs the receiver's
+internal sync clock (frame rate), GPO4 the user data bit of both subchannels
+alternately, one per half of the clock period (SRC4392 data sheet, figure 71).
+USART1 runs as synchronous slave, clocked by UCKx and sampling UBTx on the
+falling edge, which yields the right subchannel (the rising edge yields the
+left one, contrary to what the figure suggests). The receive data is inverted
+(RXPOL), as IEC 62537 sends the asynchronous data inverted (rest 0, start bit 1,
+stop bit 0). The switch matrix connects U1_SCLK and U1_RXD to UCKx and UBTx of
+the console target channel (board control 0x0C).
+
+Received bytes go to the host UART, but only while the target's right
+subchannel indicates console mode in its channel status (user bits management
+IEC 62537): otherwise it carries normal AES42 user data, which would arrive as
+garbage. The host UART transmits from a buffer of 128 bytes, by interrupt.
+
+Verified with a CMD 42: the peLua shell's banner and prompt arrive, commands
+typed on the host are executed and their output is returned.
+
 ## Host communication
 
 The host processor controls the operation of the AES42HAT, i.e. its control
@@ -978,17 +996,28 @@ which pauses while there is anything else to send.
 
 Console data (Schoeps console mode) comes from the host UART: bytes received
 there go to the microphone selected as console target (board control 0x0C), as
-console sequences: command 33 followed by up to 16 data bytes back to back,
-then a break. When the target changes, the previous one gets command 34 with
+console sequences: command 33 followed by data bytes back to back, then a
+break. When the target changes, the previous one gets command 34 with
 data byte 0, which ends console mode. The command bytes used are 0x33 and 0x34:
 that is what the CMD 42 (software 03.00) expects, while AES42 table A.10 would
 give 0xF0 and 0xF8 (command number - 3 in the extended address bits 7..3),
 which the CMD 42 ignores. Verified with a CMD 42: console mode is entered (the
 right subchannel's channel status then indicates IEC 62537 user data) and
 ended again, without affecting the microphone settings.
+
+Each console sequence currently carries a single data byte, i.e. some 31
+characters per second. With longer sequences, the CMD 42 receives the bytes
+after the 16th bit of the frame (command byte and first data byte) wrongly:
+zeros turn into ones, depending on the bit pattern. Frames of 16 bits, as for
+normal commands, are always received correctly. The bit rate makes no
+difference (also tried at 689 bit/s); a look at the phantom voltage waveform
+during a longer sequence should show whether the cause is the pulse shape or
+the microphone's decoder.
+
 The firmware sends XOFF to the host when its console input buffer (64 bytes) is
 nearly full, and XON when it has drained. Console output from the microphone (in
-the right subchannel's user bits, IEC 62537 format) isn't forwarded yet.
+the right subchannel's user bits, IEC 62537 format) is forwarded to the host
+UART, see "Console mode through UART1".
 
 ### Address 0x77 (reserved)
 

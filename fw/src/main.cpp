@@ -22,6 +22,7 @@ import svcreq;
 import boardctl;
 import phantom;
 import remote;
+import console;
 import lpc8.LPC865;
 import lpc8.LPC86x;
 
@@ -219,7 +220,8 @@ static Channel chan[4] = {
 static Clkmgr clkmgr{pint, srcbus, 4};
 // The WKT runs from the low power oscillator (CLKSEL = 1), nominally 10 kHz
 // but with a wide tolerance; about one measurement per second is enough.
-static RemoteControl remote{ ftm1, usart0 };   // Mode 2 remote control via FTM1 / MODx
+static ConsoleOutput consoleOut{ usart1, usart0, i_SWM0, chan };   // microphone console output to the host
+static RemoteControl remote{ ftm1, usart0, consoleOut };   // Mode 2 remote control via FTM1 / MODx
 static PhantomMonitor phantom{ i_ADC0, wkt, 10000, svcreq, remote };
 static BoardControl boardctl{ chan, svcreq, phantom, remote };
 

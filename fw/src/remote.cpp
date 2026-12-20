@@ -59,6 +59,7 @@ void RemoteControl::setConsole(int ch) {
         tx_[old].consoleActive = false;
     }
     console_ = ch >= 0 && unsigned(ch) < channels ? ch : noConsole;
+    output_.setTarget(console_);
     fifoHead_ = fifoTail_;      // data for the previous target is dropped
     flowControl();
 }
@@ -212,9 +213,10 @@ void RemoteControl::putRxByte(uint8_t val) {
     written_ |= 1u << (a >> 6);
 }
 
-RemoteControl::RemoteControl(lpc865::Ftm &ftm, lpc865::Usart &uart)
+RemoteControl::RemoteControl(lpc865::Ftm &ftm, lpc865::Usart &uart, ConsoleOutput &output)
     : ftm_{ftm}
     , uart_{uart}
+    , output_{output}
 {
     for (auto &b : buf_)
         for (auto &x : b)

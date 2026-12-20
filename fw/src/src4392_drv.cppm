@@ -46,6 +46,7 @@ public:
     }
 
     std::span<std::byte> regs() { return regs_; }       //!< Page 0 0x01..0x33
+    std::span<std::byte const> rxcs() const { return rxcs_; }
     std::span<std::byte const> txcs() const { return txcs_; }
     std::span<std::byte const> txu() const { return txu_; }
 

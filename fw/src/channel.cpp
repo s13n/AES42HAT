@@ -147,6 +147,13 @@ void Channel::setChangeMask(uint8_t cs, uint8_t u) {
     uEnable_ = expandMask(u, {0, 1, 23}, {0, 22, 23});
 }
 
+bool Channel::consoleMode() const {
+    // Channel status byte 1 of the right subchannel (page 1 address 0x03),
+    // user bits management in bits 4..7: 0110 (IEC 62537). The SRC4392 holds
+    // the byte bit-reversed, so the field is in register bits 3..0, reversed.
+    return (uint8_t(src_.rxcs()[2 * 1 + 1]) & 0x0F) == 0x06;
+}
+
 void Channel::isr() {
     uint16_t ts1 = ftm_.getCount();
     uint16_t capt = ftm_.getCapture(in_.tch);

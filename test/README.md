@@ -87,6 +87,11 @@ aes42hat u A                                 # AES42 microphone status pages
 aes42hat u A -p 1 -j                         # identification page as JSON
 ```
 
+Microphone console (Schoeps console mode): select the microphone with
+`aes42hat console A`, then use a terminal program on the host UART, e.g.
+`picocom -b 460800 /dev/ttyAMA0` (the firmware runs the UART at 468750 baud,
+which 460800 matches within 2 %). `aes42hat console off` ends console mode.
+
 In a shell script:
 
 ```sh
