@@ -22,7 +22,8 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 | `version` | Firmware version |
 | `voltage [CH]` | Phantom voltages in V (bare value for a single channel); clears the phantom fault bit of the channels read |
 | `status` | Service request status (0x75), decoded |
-| `remote [CH BYTE...] [-w SEC]` | Send mode 2 remote control blocks (command, data, ...), or show pending blocks |
+| `remote CH [BYTE...] [--clear] [--repeat on\|off]` | Write the remote command buffer (command, data, ...) or show it |
+| `console [CH\|off]` | Select the channel that receives console data from the host UART |
 | `ack [ITEM...]` | Clear service request bits (default: all) |
 | `mask [ITEM...] [--add\|--remove]` | Show or set the service request mask (REQ line) |
 | `wait [-t SEC]` | Wait until a service request is pending (`status & mask`), print the status |
@@ -37,7 +38,7 @@ bits), `A:cs`, `B:cs,u,phantom`, or `BYTE=VALUE` with BYTE one of global, error,
 reserved, controller, A..D.
 
 Mode fields: `passthru=on|off`, `ext=pi|src|dir|input`, `int=on|off`,
-`phantom=on|off`, `remote=mode2|mode3`. A field without value prints its bare
+`phantom=on|off`, `remote=mode2|mode3`, `repeat=on|off`. A field without value prints its bare
 value. Setting is read-modify-write: fields not mentioned stay as they are.
 
 Change detection masks: `none`, `all`, a number, or a list of groups such as
@@ -75,7 +76,7 @@ aes42hat mode A phantom=on remote=mode2      # phantom power on channel A
 aes42hat mode all ext=src                    # all transmitters send the SRC output
 aes42hat mode A phantom                      # prints "on" or "off"
 aes42hat voltage A                           # phantom voltage, e.g. 10.0
-aes42hat remote A 0x02 0x18 -w 1             # direct command 2: gain +6 dB
+aes42hat remote A 0x02 0x18                  # direct command 2: gain +6 dB, sent once
 aes42hat cdmask A --cs L,R --u none          # report channel status changes
 aes42hat mask --add A:cs                     # ... on the REQ line
 aes42hat wait -t 5 && aes42hat cs A          # wait for a change, then read

@@ -11,48 +11,66 @@ module;
 export module remote;
 import ftm_drv;
 import i2c_tgt_drv;
+import usart_drv;
 
 /** Mode 2 remote control pulse generation for the four channels.
  *
  * The remote control data modulate the phantom voltage: each bit of period T
  * starts at 10 V and ends with a 12 V pulse, of 7/8 T for a 1 and 1/8 T for a
- * 0 (standard mode, annex B). A block of command byte and data byte, MSB
- * first, takes 16 T, followed by a break of at least 8 T.
+ * 0 (standard mode, annex B). The bytes of a frame are sent back to back, MSB
+ * first, and each frame is followed by a break of 8 T.
  *
  * FTM1 generates the pulses, one channel per MODx output, all channels with
- * the same bit period T = 1.333 ms (48 kHz / 64): 40000 counts of 30 MHz.
- * The channels run in edge-aligned PWM, low-true: the output is inactive
- * (10 V) from the start of the period until the match value CnV, active
- * (12 V) from there to the end. CnV = 5000 gives a 1, CnV = 35000 a 0, and a
- * CnV above the period keeps the output inactive (break).
+ * the same bit period T = 1.333 ms (48 kHz / 64): 40000 counts of 30 MHz,
+ * edge-aligned PWM, low-true. At the start of each period (counter overflow
+ * interrupt) the match values for the next period are written, and loaded by
+ * software synchronization at the end of the current one.
  *
- * At the start of each period (counter overflow interrupt) the match values
- * for the next period are written and loaded by software synchronization at
- * the end of the current one, so the interrupt has a whole period of time.
+ * Sources of frames, multiplexed per channel in this order of priority:
+ * 1. Synchronization commands of the mode 2 PLL (direct command 3; the PLL
+ *    is not implemented yet, see sync()).
+ * 2. The command buffer, sent once after the host has written it.
+ * 3. Console data from the host UART, for the channel selected as console
+ *    target: console sequences of command 33 (command byte 0x33, see
+ *    remote.cpp) followed by up to 16 data bytes (Schoeps console mode). When
+ *    the target changes, the previous target gets command 34 (0x34) with data
+ *    byte 0, which ends console mode.
+ * 4. The command buffer, sent periodically (REPEAT set); it pauses while
+ *    there is anything of higher priority.
+ * A channel transmits only while enabled (phantom power on, mode 2).
  *
- * Commands are queued per channel. A channel transmits only while phantom
- * power is on in mode 2 (see setEnabled()).
- *
- * Host interface, provisional (I2C address 0x76): a write transfer starts with
- * the channel number (0..3), followed by pairs of command byte and data byte,
- * each queued as one block; an incomplete pair is ignored, as are blocks the
- * queue has no room for, or that arrive while the channel isn't enabled. A
- * read transfer returns for each channel the number of blocks not yet
- * completely sent.
+ * Host interface (I2C address 0x76): the command buffers of the four
+ * channels, 64 bytes each, i.e. 32 two-byte commands (command byte, data
+ * byte). The first byte of a write transfer is the address: bits 7..6 the
+ * channel, bits 5..0 the byte offset; it increments after every byte, in
+ * reads and writes. A slot with both bytes 0xFF is unused and sends nothing.
+ * Without REPEAT, the end of a write transfer starts one pass through the
+ * buffer of each channel written to.
  */
-export class RemoteControl : public lpc865::Ftm::Client, public lpc865::I2cTarget::Callback {
+export class RemoteControl : public lpc865::Ftm::Client, public lpc865::I2cTarget::Callback,
+                             public lpc865::Usart::Receiver {
 public:
     static constexpr unsigned channels = 4;
     static constexpr uint8_t address = 0x76;
+    static constexpr unsigned bufferSize = 64;      //!< Bytes per channel
+    static constexpr unsigned maxConsole = 16;      //!< Data bytes per console sequence
+    static constexpr int noConsole = -1;
 
-    /** Queue a block of command byte and data byte; false if not possible. */
-    bool enqueue(unsigned ch, uint8_t cmd, uint8_t data);
-
-    /** Enable or disable transmission; disabling discards queued blocks. */
+    /** Enable or disable transmission (phantom power on, mode 2). Disabling
+     * cancels a pending pass through the buffer; a frame being sent is
+     * completed. */
     void setEnabled(unsigned ch, bool on);
 
-    /** Number of blocks not yet completely sent. */
-    unsigned pending(unsigned ch) const;
+    /** Send the buffer periodically instead of once per write transfer. */
+    void setRepeat(unsigned ch, bool on);
+
+    /** Select the channel that receives console data, or noConsole. */
+    void setConsole(int ch);
+    int console() const { return console_; }
+
+    /** Queue a synchronization block for the mode 2 PLL (replaces one not
+     * yet sent). */
+    void sync(unsigned ch, uint8_t cmd, uint8_t data);
 
     /** True while the phantom voltage of channel ch is at its normal value
      * and settled: the current and the previous bit period carry no pulse.
@@ -67,30 +85,53 @@ public:
     uint8_t getTxByte() override;
     void putRxByte(uint8_t) override;
 
-    explicit RemoteControl(lpc865::Ftm &ftm);
+    void received(uint8_t) override;
+
+    RemoteControl(lpc865::Ftm &ftm, lpc865::Usart &uart);
 
 private:
-    static constexpr unsigned queueSize = 16;   //!< Blocks per channel (power of 2)
+    static constexpr unsigned slots = bufferSize / 2;
+    static constexpr unsigned fifoSize = 64;    //!< Console input (power of 2)
 
     struct Tx {
-        uint16_t queue[queueSize];  //!< Command byte (MSB) and data byte
-        uint8_t volatile head;      //!< Next block to send
-        uint8_t volatile tail;      //!< Next free slot
+        uint8_t frame[1 + maxConsole];  //!< Frame being sent
+        uint8_t length;         //!< Bytes in frame, 0 if none
+        uint8_t pos;            //!< Byte being sent
+        uint8_t bits;           //!< Bits of that byte still to send
+        uint8_t brk;            //!< Break periods still to send
+        bool nextIdle;          //!< The value written for the next period is a break
+        uint8_t volatile quiet; //!< Consecutive break periods up to the current one
         bool volatile enabled;
-        uint16_t bits;              //!< Block being sent
-        uint8_t nbits;              //!< Bits of the block still to send
-        uint8_t brk;                //!< Break periods still to send
-        bool nextIdle;              //!< The value written for the next period is a break
-        uint8_t volatile quiet;     //!< Consecutive break periods up to the current one
+        bool volatile repeat;
+        bool volatile once;     //!< A pass through the buffer is pending
+        uint8_t onceSlot;       //!< Next slot of that pass
+        uint8_t repeatSlot;     //!< Next slot of periodic transmission
+        bool consoleActive;     //!< Console sequences were sent since the last end command
+        bool volatile consoleEnd;   //!< Console mode end command pending
+        bool volatile syncPending;
+        uint8_t syncCmd, syncData;
     };
 
+    bool nextFrame(unsigned ch);        //!< Load the next frame, if any
+    bool slotFrame(Tx &t, unsigned ch, uint8_t &slot, bool wrap);
+    void flowControl();
+
     lpc865::Ftm &ftm_;
+    lpc865::Usart &uart_;
     Tx tx_[channels] = {};
+    uint8_t buf_[channels][bufferSize];
+
+    // console input from the host UART
+    uint8_t fifo_[fifoSize];
+    uint8_t volatile fifoHead_ = 0;
+    uint8_t volatile fifoTail_ = 0;
+    bool xoff_ = false;
+    int volatile console_ = noConsole;
 
     // I2C transfer state
-    uint8_t index_ = 0;             //!< Byte index within the transfer
-    uint8_t ch_ = 0;                //!< Channel selected in a write transfer
-    uint8_t cmd_ = 0;               //!< Command byte waiting for its data byte
+    bool expectAddr_ = false;
+    uint8_t addr_ = 0;
+    uint8_t written_ = 0;       //!< Channels written in the current transfer
 };
 
 //!@}

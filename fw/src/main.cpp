@@ -219,7 +219,7 @@ static Channel chan[4] = {
 static Clkmgr clkmgr{pint, srcbus, 4};
 // The WKT runs from the low power oscillator (CLKSEL = 1), nominally 10 kHz
 // but with a wide tolerance; about one measurement per second is enough.
-static RemoteControl remote{ ftm1 };      // Mode 2 remote control via FTM1 / MODx
+static RemoteControl remote{ ftm1, usart0 };   // Mode 2 remote control via FTM1 / MODx
 static PhantomMonitor phantom{ i_ADC0, wkt, 10000, svcreq, remote };
 static BoardControl boardctl{ chan, svcreq, phantom, remote };
 
@@ -261,6 +261,7 @@ int main() {
     i_GPIO.registers->DIRSET[1].set(1 << 7);
 
     print("AES42HAT\n");
+    usart0.setReceiver(&remote, nvicException(Connection::USART0_USART));   // console input
 
     ChannelManagement mgmt{chan};
     mgmt.post();

@@ -319,8 +319,8 @@ is triggered by software (SYNCONF.SYNCMODE, SWWRBUF; SYNC.SWSYNC) and loads at
 the counter maximum, i.e. exactly at the period boundary. Without this, CnV
 writes have no effect.
 
-Verified with a CMD 42: direct command 2 (gain, mute) is accepted, also several
-blocks back to back. The phantom voltage measurement only samples a channel in
+Verified with a CMD 42: direct command 2 (gain, mute) is accepted, sent once or
+periodically from the command buffer. The phantom voltage measurement only samples a channel in
 a break (see "Other functions"), so the 12 V pulses don't cause a false
 PHANTOM_FAULT.
 
@@ -445,7 +445,7 @@ different ways:
 
 ### Console mode through SPI0
 
-Here, the data for both user bits and channel status bist for both subchannels
+Here, the data for both user bits and channel status bits for both subchannels
 is read by the control processor via SPI0 once for each channel status block
 (i.e. once every 192 samples). This is usually done anyway, hence no additional
 communication is needed.
@@ -703,7 +703,7 @@ in other modes for phase measurements. This functionality is based on the block
 synchronization signals that occur once every 192 sample periods. It uses the
 input capture mode of the timer channels.
 
-There are two different methods that can be employed for this emasurement. The
+There are two different methods that can be employed for this measurement. The
 synchronous mode and the asynchronous mode. The distinction is whether the
 counter is clocked with a clock source that is synchronous with the phase
 reference, or whether the clock is independent and asynchrous. There is
@@ -852,6 +852,7 @@ register set is developed incrementally.
 |------| --------------------- |
 | 0x00 | Reset, Initialization (not yet assigned) |
 | 0x04..0x0B | Service request mask, one byte per service request status byte (see 0x75); reset value 0x01 in byte 0, else 0 |
+| 0x0C | Console target: channel 0..3 that receives console data from the host UART; other values: none (reset value 0xFF) |
 | 0x10..0x13 | Mode of channel A..D, see below; takes effect at the end of the transfer |
 | 0x14..0x17 | Channel status change detection mask of channel A..D, see below |
 | 0x18..0x1B | User data change detection mask of channel A..D, see below |
@@ -870,6 +871,7 @@ reset, all bits are 0: no loopback, phantom power off, mode 2.
 | 3 | INTLOOP | 1: Port A outputs its own input, i.e. the Pi receives its own I2S output |
 | 4 | PHANTOM | 1: Phantom power on (ENx, GPO1 high) |
 | 5 | REMOTE | Remote control in mode 2 (0) or mode 3 (1) (M3x, GPO2); only relevant with phantom power on |
+| 6 | REPEAT | Remote command buffer (0x76) sent periodically instead of once per write |
 
 The SRC4392 register fields concerned: TXIS (0x07 bits 4:3) for EXTLOOP 0..2;
 LDMUX (0x08 bit 4) and BYPMUX (0x08 bits 7:6, set equal to RXMUX in 0x0D) for
@@ -948,30 +950,45 @@ changes are reported.
 
 ### Address 0x76 (Remote command buffer)
 
-Provisional interface, to be replaced by the buffer described below: a write
-transfer starts with the channel number (0..3), followed by pairs of command
-byte and data byte (AES42 annex A), each queued as one block for the channel
-(up to 16). An incomplete pair is ignored, as are blocks that don't fit, or that
-arrive while the channel doesn't transmit (it does with phantom power on in mode
-2). A read transfer returns for each channel the number of blocks not yet
-completely sent.
+Each channel has a buffer of 64 bytes for AES42 remote control commands: 32
+slots of two bytes, command byte and data byte (annex A). A slot with both bytes
+0xFF is unused and sends nothing (it is not the "no operation" system command);
+this is also the reset value. The first byte of a write transfer is the address:
+bits 7..6 select the channel, bits 5..0 the byte offset. The address
+increments after every byte, in reads and writes, so the buffers of all four
+channels form one 256-byte address space.
 
-Intended design:
+The REPEAT bit in the channel's mode register (board control 0x10..0x13)
+selects how the buffer is sent:
 
-Each channel has a buffer of 64 bytes where commands are stored that are to be
-sent to the microphone via AES42 remote commands. The host can select if the
-buffer content should be sent once, or repeatedly.
+- REPEAT = 0: the host writes the buffer in one transfer; at the end of the
+  transfer, one pass through the buffer is sent to the microphone. Every write
+  transfer to the channel starts a new pass.
+- REPEAT = 1: the buffer is sent periodically, so that settings made at the
+  microphone in other ways (e.g. acoustically) are overridden.
 
-Each command occupies 3 bytes, including the gap between successive commands. In
-mode 3, the buffer isn't used, as the remote commands are issued via the UART
-connection. When mode 2 is active, the controller inserts Direct Command 3 in
-the sequence automatically, to maintain synchronization. The commands in the
-buffer are issued in between.
+Commands are only sent while the channel has phantom power on in mode 2. A pass
+requested while this isn't the case is dropped.
 
-Selecting repeated transmission allows microphone settings to be sent
-repeatedly, so that commands issued to the microphone in a different way (e.g.
-acoustically) are overridden. If that isn't desired, don't select repeated
-transmission.
+The firmware multiplexes the remote control channel between these sources, in
+order of priority: the synchronization commands of the mode 2 PLL (direct
+command 3, inserted automatically once the PLL is implemented), a pass through
+the buffer (REPEAT = 0), console data, and the periodic buffer (REPEAT = 1),
+which pauses while there is anything else to send.
+
+Console data (Schoeps console mode) comes from the host UART: bytes received
+there go to the microphone selected as console target (board control 0x0C), as
+console sequences: command 33 followed by up to 16 data bytes back to back,
+then a break. When the target changes, the previous one gets command 34 with
+data byte 0, which ends console mode. The command bytes used are 0x33 and 0x34:
+that is what the CMD 42 (software 03.00) expects, while AES42 table A.10 would
+give 0xF0 and 0xF8 (command number - 3 in the extended address bits 7..3),
+which the CMD 42 ignores. Verified with a CMD 42: console mode is entered (the
+right subchannel's channel status then indicates IEC 62537 user data) and
+ended again, without affecting the microphone settings.
+The firmware sends XOFF to the host when its console input buffer (64 bytes) is
+nearly full, and XON when it has drained. Console output from the microphone (in
+the right subchannel's user bits, IEC 62537 format) isn't forwarded yet.
 
 ### Address 0x77 (reserved)
 

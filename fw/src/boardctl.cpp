@@ -26,6 +26,7 @@ void BoardControl::deselect() {
         phantom_.expect(i, (m & PHANTOM) && !(m & PASSTHRU));
         // Mode 2 remote control needs phantom power; mode 3 uses the UART instead
         remote_.setEnabled(i, (m & PHANTOM) && !(m & REMOTE));
+        remote_.setRepeat(i, m & REPEAT);
         chans_[i].setMode({
             .host = bool(m & PASSTHRU),
             .tx = Channel::TxSource((m & EXTLOOP) >> EXTLOOP_SHIFT),
@@ -65,6 +66,8 @@ uint8_t BoardControl::read(uint8_t reg) {
         return phantom_.voltage(reg - VPHANTOM);
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
         return sr_.mask(reg - SRMASK);
+    case CONSOLE:
+        return remote_.console() == RemoteControl::noConsole ? 0xFF : uint8_t(remote_.console());
     case VERSION:
         return firmwareVersion;
     default:
@@ -76,6 +79,9 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
     switch (reg) {
     case MODE: case MODE + 1: case MODE + 2: case MODE + 3:
         newMode_[reg - MODE] = val & MODEMASK;
+        break;
+    case CONSOLE:
+        remote_.setConsole(val < channels ? int(val) : RemoteControl::noConsole);
         break;
     case CSMASK ... CSMASK + channels - 1: {
         unsigned ch = reg - CSMASK;

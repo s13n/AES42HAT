@@ -22,10 +22,11 @@ import aes42ud
 ADDR_CHANNEL = 0x70     # 0x70..0x73: SRC4392 passthrough of channel A..D
 ADDR_BOARD = 0x74       # board control
 ADDR_SVCREQ = 0x75      # service request status
-ADDR_REMOTE = 0x76      # remote control command queue (provisional)
+ADDR_REMOTE = 0x76      # remote command buffers, 64 bytes per channel
 
 # Board control registers
 REG_SRMASK = 0x04       # 8 bytes
+REG_CONSOLE = 0x0C      # console target channel, 0xFF = none
 REG_MODE = 0x10         # one per channel
 REG_CSMASK = 0x14       # one per channel
 REG_UMASK = 0x18        # one per channel
@@ -302,13 +303,13 @@ def cmd_wait(hat, args):
 def decode_mode(m):
     return {"passthru": bool(m & 0x01), "ext": EXTLOOP[(m >> 1) & 3],
             "int": bool(m & 0x08), "phantom": bool(m & 0x10),
-            "remote": REMOTE[(m >> 5) & 1]}
+            "remote": REMOTE[(m >> 5) & 1], "repeat": bool(m & 0x40)}
 
 
 def encode_mode(d):
     return ((0x01 if d["passthru"] else 0) | (EXTLOOP.index(d["ext"]) << 1)
             | (0x08 if d["int"] else 0) | (0x10 if d["phantom"] else 0)
-            | (REMOTE.index(d["remote"]) << 5))
+            | (REMOTE.index(d["remote"]) << 5) | (0x40 if d["repeat"] else 0))
 
 
 def fmt_field(v):
@@ -326,7 +327,7 @@ def cmd_mode(hat, args):
             k, v = s.split("=", 1)
             k = k.lower()
             if k not in d:
-                raise Error(f"unknown mode field: {k} (passthru, ext, int, phantom, remote)")
+                raise Error(f"unknown mode field: {k} (passthru, ext, int, phantom, remote, repeat)")
             if k == "ext":
                 if v.lower() not in EXTLOOP:
                     raise Error(f"ext must be one of {', '.join(EXTLOOP)}")
@@ -343,7 +344,7 @@ def cmd_mode(hat, args):
         modes[CHANNELS[ch]] = d
     for g in gets:
         if g.lower() not in decode_mode(0):
-            raise Error(f"unknown mode field: {g} (passthru, ext, int, phantom, remote)")
+            raise Error(f"unknown mode field: {g} (passthru, ext, int, phantom, remote, repeat)")
     if sets and not gets and not args.verbose:
         return
     if gets:
@@ -545,30 +546,36 @@ def cmd_voltage(hat, args):
 
 
 def cmd_remote(hat, args):
-    """Queue remote control blocks (command byte, data byte) for a channel,
-    or show the number of blocks not yet sent."""
-    if args.channel is None:
-        p = hat.bus.transfer(ADDR_REMOTE, read=4)
-        emit(args, {c: p[i] for i, c in enumerate(CHANNELS)},
-             [f"{c}: {p[i]} pending" for i, c in enumerate(CHANNELS)])
-        return
+    """Write the remote command buffer of a channel (32 slots of command byte
+    and data byte; unused slots 0xFF 0xFF), or show it."""
     ch = parse_channel(args.channel)
-    vals = [parse_int(v) for v in args.bytes]
-    if len(vals) % 2:
-        raise Error("command and data bytes come in pairs")
-    before = hat.bus.transfer(ADDR_REMOTE, read=4)[ch]
-    if vals:
-        hat.bus.transfer(ADDR_REMOTE, bytes([ch, *vals]))
-        after = hat.bus.transfer(ADDR_REMOTE, read=4)[ch]
-        # blocks may have been sent meanwhile, so this only detects certain rejections
-        if after == 0 and before == 0 and len(vals) > 2:
-            raise Error("blocks not accepted (phantom power off, mode 3, or queue full?)")
-    if args.wait:
-        deadline = time.monotonic() + args.wait
-        while hat.bus.transfer(ADDR_REMOTE, read=4)[ch]:
-            if time.monotonic() >= deadline:
-                return 2
-            time.sleep(0.01)
+    if args.bytes or args.clear:
+        vals = [parse_int(v) for v in args.bytes]
+        if len(vals) % 2:
+            raise Error("command and data bytes come in pairs")
+        if len(vals) > 64:
+            raise Error("at most 32 commands")
+        # one transfer: the whole buffer, so that a pass sends exactly these
+        hat.bus.write_regs(ADDR_REMOTE, ch << 6, vals + [0xFF] * (64 - len(vals)))
+        if args.repeat is None:
+            return
+    if args.repeat is not None:
+        m = hat.board_read(REG_MODE + ch)[0]
+        hat.board_write(REG_MODE + ch, (m | 0x40) if args.repeat else (m & ~0x40))
+        return
+    buf = hat.bus.read_regs(ADDR_REMOTE, ch << 6, 64)
+    cmds = [(buf[i], buf[i + 1]) for i in range(0, 64, 2) if (buf[i], buf[i + 1]) != (0xFF, 0xFF)]
+    repeat = bool(hat.board_read(REG_MODE + ch)[0] & 0x40)
+    emit(args, {"repeat": repeat, "commands": cmds},
+         [f"repeat: {'on' if repeat else 'off'}"] + [f"0x{c:02X} 0x{d:02X}" for c, d in cmds])
+
+
+def cmd_console(hat, args):
+    if args.channel is None:
+        v = hat.board_read(REG_CONSOLE)[0]
+        print(CHANNELS[v] if v < 4 else "off")
+        return
+    hat.board_write(REG_CONSOLE, 0xFF if args.channel.lower() == "off" else parse_channel(args.channel))
 
 
 def cmd_version(hat, args):
@@ -597,15 +604,22 @@ def main(argv=None):
     s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
     s.set_defaults(func=cmd_voltage)
 
-    s = sub.add_parser("remote", help="send mode 2 remote control blocks, or show pending blocks",
-                       description="Queues pairs of command byte and data byte (AES42 annex A) for "
-                                   "transmission to the microphone; needs phantom power on, mode 2. "
-                                   "Without arguments: blocks pending per channel.")
-    s.add_argument("channel", nargs="?", help="A..D")
+    s = sub.add_parser("remote", help="write or show the remote command buffer of a channel",
+                       description="Writes pairs of command byte and data byte (AES42 annex A) into the "
+                                   "channel's buffer, the rest unused. Without REPEAT the buffer is sent "
+                                   "once after writing; with --repeat on it is sent periodically. Needs "
+                                   "phantom power on, mode 2. Without bytes: shows the buffer.")
+    s.add_argument("channel", help="A..D")
     s.add_argument("bytes", nargs="*", metavar="BYTE", help="command byte, data byte, ...")
-    s.add_argument("-w", "--wait", type=float, default=0, metavar="SEC",
-                   help="wait until all blocks are sent (timeout in seconds)")
+    s.add_argument("--clear", action="store_true", help="empty the buffer")
+    s.add_argument("--repeat", type=parse_bool, metavar="on|off", help="send periodically")
     s.set_defaults(func=cmd_remote)
+
+    s = sub.add_parser("console", help="select the channel that receives console data from the host UART",
+                       description="Console data (Schoeps console mode) is written to the host UART "
+                                   "(/dev/ttyAMA0) and sent to the selected microphone.")
+    s.add_argument("channel", nargs="?", help="A..D or off; without: show")
+    s.set_defaults(func=cmd_console)
 
     s = sub.add_parser("status", help="read the service request status (0x75)")
     s.set_defaults(func=cmd_status)
@@ -634,7 +648,7 @@ def main(argv=None):
     s = sub.add_parser("mode", help="show or set the channel mode",
                        description="Items: FIELD=VALUE sets, FIELD alone prints the bare value. Fields: "
                                    "passthru=on|off, ext=pi|src|dir|input, int=on|off, phantom=on|off, "
-                                   "remote=mode2|mode3.")
+                                   "remote=mode2|mode3, repeat=on|off.")
     s.add_argument("channel", help="A..D, A,C or all")
     s.add_argument("items", nargs="*")
     s.set_defaults(func=cmd_mode)

@@ -26,6 +26,8 @@ import remote;
  * Register map (see the firmware Readme, "Address 0x74 (Board control)"):
  * - 0x04..0x0B Service request mask, one byte per status byte (see
  *   ServiceRequest).
+ * - 0x0C Console target: channel 0..3 that receives the console data from
+ *   the host UART, any other value: none (reset value 0xFF).
  * - 0x10..0x13 Mode of channel A..D, see the Mode bits. Takes effect at the
  *   end of the transfer.
  * - 0x14..0x17 Channel status change detection mask of channel A..D.
@@ -43,6 +45,7 @@ public:
 
     enum Reg : uint8_t {
         SRMASK = 0x04,      //!< 8 bytes, one per service request status byte
+        CONSOLE = 0x0C,     //!< Console target channel (0..3), other values: none
         MODE = 0x10,        //!< One per channel
         CSMASK = 0x14,      //!< Channel status change detection mask, one per channel
         UMASK = 0x18,       //!< User data change detection mask, one per channel
@@ -57,7 +60,8 @@ public:
         INTLOOP = 0x08,     //!< Internal loopback: the Pi receives its own I2S output
         PHANTOM = 0x10,     //!< Phantom power on
         REMOTE = 0x20,      //!< Remote control: 0 = mode 2, 1 = mode 3
-        MODEMASK = 0x3F,
+        REPEAT = 0x40,      //!< Remote command buffer sent periodically instead of once
+        MODEMASK = 0x7F,
     };
     static constexpr unsigned EXTLOOP_SHIFT = 1;    //!< 0: Pi, 1: SRC, 2: receiver, 3: input
 

@@ -16,21 +16,19 @@ constexpr uint16_t period = 40000;
 constexpr uint16_t matchOne = period / 8;           // pulse of 7/8 T
 constexpr uint16_t matchZero = period - period / 8; // pulse of 1/8 T
 constexpr uint16_t matchIdle = 0xFFFF;              // no pulse (above MOD)
-constexpr uint8_t breakPeriods = 8;                 // minimum break between blocks
+constexpr uint8_t breakPeriods = 8;                 // minimum break between frames
+
+// Commands 33 and 34 (manufacturer-specific instruction begin / end). Per
+// AES42 table A.10 the command number is in the extended address bits 7..3,
+// coded as number - 3, which gives the command bytes 0xF0 and 0xF8. The CMD 42
+// (software 03.00) however expects 0x33 and 0x34 and ignores 0xF0 / 0xF8
+// (verified 2026-12-20), so these are used, as Schoeps defined console mode
+// and the CMD 42 is its implementation.
+constexpr uint8_t cmdConsoleBegin = 0x33;
+constexpr uint8_t cmdConsoleEnd = 0x34;
+constexpr uint8_t XON = 0x11, XOFF = 0x13;
 
 } // namespace
-
-bool RemoteControl::enqueue(unsigned ch, uint8_t cmd, uint8_t data) {
-    if (ch >= channels)
-        return false;
-    auto &t = tx_[ch];
-    arm::IrqLock lock;
-    if (!t.enabled || uint8_t(t.tail - t.head) >= queueSize)
-        return false;
-    t.queue[t.tail % queueSize] = uint16_t(cmd << 8 | data);
-    t.tail = t.tail + 1;
-    return true;
-}
 
 void RemoteControl::setEnabled(unsigned ch, bool on) {
     if (ch >= channels)
@@ -39,15 +37,96 @@ void RemoteControl::setEnabled(unsigned ch, bool on) {
     arm::IrqLock lock;
     t.enabled = on;
     if (!on)
-        t.head = t.tail;    // discard; a block being sent is completed
+        t.once = false;
 }
 
-unsigned RemoteControl::pending(unsigned ch) const {
+void RemoteControl::setRepeat(unsigned ch, bool on) {
     if (ch >= channels)
-        return 0;
+        return;
     auto &t = tx_[ch];
     arm::IrqLock lock;
-    return uint8_t(t.tail - t.head) + (t.nbits != 0);
+    t.repeat = on;
+    t.repeatSlot = 0;
+}
+
+void RemoteControl::setConsole(int ch) {
+    arm::IrqLock lock;
+    int old = console_;
+    if (ch == old)
+        return;
+    if (old != noConsole && tx_[old].consoleActive) {
+        tx_[old].consoleEnd = true;
+        tx_[old].consoleActive = false;
+    }
+    console_ = ch >= 0 && unsigned(ch) < channels ? ch : noConsole;
+    fifoHead_ = fifoTail_;      // data for the previous target is dropped
+    flowControl();
+}
+
+void RemoteControl::sync(unsigned ch, uint8_t cmd, uint8_t data) {
+    if (ch >= channels)
+        return;
+    auto &t = tx_[ch];
+    arm::IrqLock lock;
+    t.syncCmd = cmd;
+    t.syncData = data;
+    t.syncPending = true;
+}
+
+bool RemoteControl::slotFrame(Tx &t, unsigned ch, uint8_t &slot, bool wrap) {
+    for (unsigned n = 0; n < slots; ++n) {
+        if (slot >= slots) {
+            if (!wrap)
+                return false;
+            slot = 0;
+        }
+        uint8_t const *p = &buf_[ch][2 * slot++];
+        if (p[0] == 0xFF && p[1] == 0xFF)
+            continue;           // unused slot
+        t.frame[0] = p[0];
+        t.frame[1] = p[1];
+        t.length = 2;
+        return true;
+    }
+    return false;
+}
+
+bool RemoteControl::nextFrame(unsigned ch) {
+    auto &t = tx_[ch];
+    t.length = 0;
+    if (!t.enabled)
+        return false;
+    if (t.syncPending) {
+        t.frame[0] = t.syncCmd;
+        t.frame[1] = t.syncData;
+        t.length = 2;
+        t.syncPending = false;
+    } else if (t.consoleEnd) {
+        t.frame[0] = cmdConsoleEnd;
+        t.frame[1] = 0;
+        t.length = 2;
+        t.consoleEnd = false;
+    } else if (t.once && slotFrame(t, ch, t.onceSlot, false)) {
+        // next command of the pass through the buffer
+    } else {
+        t.once = false;         // the pass is complete, if there was one
+        if (int(ch) == console_ && fifoHead_ != fifoTail_) {
+            unsigned n = 0;
+            t.frame[n++] = cmdConsoleBegin;
+            while (n <= maxConsole && fifoHead_ != fifoTail_) {
+                t.frame[n++] = fifo_[fifoHead_ % fifoSize];
+                fifoHead_ = fifoHead_ + 1;
+            }
+            t.length = n;
+            t.consoleActive = true;
+            flowControl();
+        } else if (t.repeat) {
+            slotFrame(t, ch, t.repeatSlot, true);
+        }
+    }
+    t.pos = 0;
+    t.bits = 8;
+    return t.length != 0;
 }
 
 void RemoteControl::overflow() {
@@ -56,19 +135,21 @@ void RemoteControl::overflow() {
     for (unsigned ch = 0; ch < channels; ++ch) {
         auto &t = tx_[ch];
         t.quiet = t.nextIdle ? (t.quiet < 255 ? t.quiet + 1 : 255) : 0;
-        if (t.brk == 0 && t.nbits == 0 && t.enabled && t.head != t.tail) {
-            t.bits = t.queue[t.head % queueSize];
-            t.nbits = 16;
-            t.head = t.head + 1;
-        }
+        if (t.brk == 0 && t.length == 0)
+            nextFrame(ch);
         uint16_t match = matchIdle;
         if (t.brk) {
             --t.brk;
-        } else if (t.nbits) {
-            --t.nbits;
-            match = (t.bits >> t.nbits) & 1 ? matchOne : matchZero;  // MSB first
-            if (t.nbits == 0)
-                t.brk = breakPeriods;
+        } else if (t.length) {
+            --t.bits;
+            match = (t.frame[t.pos] >> t.bits) & 1 ? matchOne : matchZero;    // MSB first
+            if (t.bits == 0) {
+                t.bits = 8;
+                if (++t.pos == t.length) {
+                    t.length = 0;
+                    t.brk = breakPeriods;
+                }
+            }
         }
         t.nextIdle = match == matchIdle;
         ftm_.setMatch(ch, match);
@@ -76,39 +157,68 @@ void RemoteControl::overflow() {
     ftm_.sync();
 }
 
+void RemoteControl::flowControl() {
+    uint8_t used = uint8_t(fifoTail_ - fifoHead_);
+    if (!xoff_ && used >= fifoSize - 16) {
+        uint8_t c = XOFF;
+        xoff_ = uart_.send(&c, 1) == 1;
+    } else if (xoff_ && used <= 16) {
+        uint8_t c = XON;
+        xoff_ = uart_.send(&c, 1) != 1;
+    }
+}
+
+void RemoteControl::received(uint8_t c) {
+    if (console_ == noConsole)
+        return;                 // no console target: ignored for now
+    if (uint8_t(fifoTail_ - fifoHead_) < fifoSize) {
+        fifo_[fifoTail_ % fifoSize] = c;
+        fifoTail_ = fifoTail_ + 1;
+    }
+    flowControl();
+}
+
 bool RemoteControl::select(uint8_t tgt) {
     if ((tgt >> 1) != address)
         return false;
-    index_ = 0;
+    expectAddr_ = !(tgt & 0x01);
     return true;
 }
 
 void RemoteControl::deselect() {
+    for (unsigned ch = 0; ch < channels; ++ch) {
+        auto &t = tx_[ch];
+        if ((written_ & (1u << ch)) && !t.repeat && t.enabled) {
+            t.onceSlot = 0;
+            t.once = true;
+        }
+    }
+    written_ = 0;
 }
 
 uint8_t RemoteControl::getTxByte() {
-    uint8_t i = index_;
-    index_ = i + 1;
-    if (i >= channels)
-        return 0;
-    unsigned n = pending(i);
-    return n > 255 ? 255 : uint8_t(n);
+    uint8_t a = addr_++;
+    return buf_[a >> 6][a & (bufferSize - 1)];
 }
 
 void RemoteControl::putRxByte(uint8_t val) {
-    uint8_t i = index_;
-    index_ = i + 1;
-    if (i == 0)
-        ch_ = val;
-    else if (i & 1)
-        cmd_ = val;
-    else
-        enqueue(ch_, cmd_, val);
+    if (expectAddr_) {
+        addr_ = val;
+        expectAddr_ = false;
+        return;
+    }
+    uint8_t a = addr_++;
+    buf_[a >> 6][a & (bufferSize - 1)] = val;
+    written_ |= 1u << (a >> 6);
 }
 
-RemoteControl::RemoteControl(lpc865::Ftm &ftm)
+RemoteControl::RemoteControl(lpc865::Ftm &ftm, lpc865::Usart &uart)
     : ftm_{ftm}
+    , uart_{uart}
 {
+    for (auto &b : buf_)
+        for (auto &x : b)
+            x = 0xFF;
     for (auto &t : tx_)
         t.nextIdle = true;
     ftm_.setClient(this);
