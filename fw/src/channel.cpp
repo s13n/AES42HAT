@@ -122,6 +122,31 @@ void Channel::setMode(Mode const &mode) {
     bus_.requestRegWrite(in_.in.addr);
 }
 
+namespace {
+
+/** Expand a change detection mask byte into a bit per buffer byte.
+ * Buffer layout (data sheet, tables 5 and 6): address = 2 * byte + subchannel,
+ * left subchannel (channel 1) at even, right subchannel (channel 2) at odd
+ * addresses. Mask bits 0..2 select groups of the left subchannel, bits 4..6
+ * the same groups of the right subchannel.
+ */
+uint64_t expandMask(uint8_t mask, uint8_t const (&first)[3], uint8_t const (&last)[3]) {
+    uint64_t res = 0;
+    for (unsigned sub = 0; sub < 2; ++sub)
+        for (unsigned g = 0; g < 3; ++g)
+            if (mask & (1u << (g + 4 * sub)))
+                for (unsigned b = first[g]; b <= last[g]; ++b)
+                    res |= uint64_t(1) << (2 * b + sub);
+    return res;
+}
+
+} // namespace
+
+void Channel::setChangeMask(uint8_t cs, uint8_t u) {
+    csEnable_ = expandMask(cs, {0, 6, 14}, {5, 13, 21});    // bytes 22, 23 never
+    uEnable_ = expandMask(u, {0, 1, 23}, {0, 22, 23});
+}
+
 void Channel::isr() {
     uint16_t ts1 = ftm_.getCount();
     uint16_t capt = ftm_.getCapture(in_.tch);
@@ -134,8 +159,8 @@ void Channel::isr() {
 
 void Channel::rxDone(SrcBus::RxBlock const &blk) {
     if (!suspended_) {
-        auto cs = src_.updateCS(std::as_bytes(std::span(blk.cs)));
-        auto u = src_.updateU(std::as_bytes(std::span(blk.u)));
+        auto cs = src_.updateCS(std::as_bytes(std::span(blk.cs))) & csEnable_;
+        auto u = src_.updateU(std::as_bytes(std::span(blk.u))) & uEnable_;
         if (cs || u) {
             ++changes_;
             sr_.set(ServiceRequest::channel(in_.in.addr),
@@ -176,6 +201,8 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , hostCtl_{false}
     , cuRead_{0}
     , mode_{}
+    , csEnable_{0}
+    , uEnable_{0}
     , delta_{0}
     , changes_{0}
     , in_{in}

@@ -26,6 +26,8 @@ import svcreq;
  *   ServiceRequest).
  * - 0x10..0x13 Mode of channel A..D, see the Mode bits. Takes effect at the
  *   end of the transfer.
+ * - 0x14..0x17 Channel status change detection mask of channel A..D.
+ * - 0x18..0x1B User data change detection mask of channel A..D.
  * - 0x7F Firmware version.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback {
@@ -38,6 +40,8 @@ public:
     enum Reg : uint8_t {
         SRMASK = 0x04,      //!< 8 bytes, one per service request status byte
         MODE = 0x10,        //!< One per channel
+        CSMASK = 0x14,      //!< Channel status change detection mask, one per channel
+        UMASK = 0x18,       //!< User data change detection mask, one per channel
         VERSION = 0x7F,
     };
 
@@ -67,6 +71,8 @@ private:
     bool expectReg_;        //!< True when expecting the register address byte
     uint8_t mode_[channels];    //!< Channel modes as in effect
     uint8_t newMode_[channels]; //!< Channel modes as written by the host
+    uint8_t csMask_[channels];  //!< Channel status change detection masks
+    uint8_t uMask_[channels];   //!< User data change detection masks
     std::span<Channel> chans_;
     ServiceRequest &sr_;
 };

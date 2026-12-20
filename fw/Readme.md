@@ -810,6 +810,8 @@ register set is developed incrementally.
 | 0x00 | Reset, Initialization (not yet assigned) |
 | 0x04..0x0B | Service request mask, one byte per service request status byte (see 0x75); reset value 0x01 in byte 0, else 0 |
 | 0x10..0x13 | Mode of channel A..D, see below; takes effect at the end of the transfer |
+| 0x14..0x17 | Channel status change detection mask of channel A..D, see below |
+| 0x18..0x1B | User data change detection mask of channel A..D, see below |
 | .... | ....                  |
 | 0x7F | Firmware Version      |
 
@@ -831,6 +833,24 @@ EXTLOOP 3; AOUTS (0x03 bits 5:4) for INTLOOP; GPO1/GPO2 (0x1B/0x1C) for PHANTOM
 and REMOTE. Without INTLOOP, AOUTS is as in the controller's configuration (SRC).
 Receiver loopback (2) only gives a clean signal when the input is synchronous
 to the local clock.
+
+Change detection masks: a set bit enables change detection for a group of
+bytes of the received data; a change in an enabled byte from one block to the
+next sets CS_CHANGED or U_CHANGED in the channel's service request detail byte
+(see 0x75). Reset value 0. Reserved bits read as 0.
+
+| Bit | Channel status mask (0x14..0x17) | User data mask (0x18..0x1B) |
+|-----|------------------------------------|-------------------------------|
+| 0 | Bytes 0..5, left subchannel | Byte 0, left subchannel |
+| 1 | Bytes 6..13, left subchannel | Bytes 1..22, left subchannel |
+| 2 | Bytes 14..21, left subchannel | Byte 23, left subchannel |
+| 3 | Reserved | Reserved |
+| 4..6 | Same as 0..2, right subchannel | Same as 0..2, right subchannel |
+| 7 | Reserved | Reserved |
+
+Channel status bytes 22 and 23 aren't subject to change detection. The user
+data mask only makes sense when the user data is block structured as well, as
+with AES42.
 
 ### Address 0x75 (Service request status)
 
@@ -877,8 +897,9 @@ Detail bits defined so far:
 | 4..7 | 0 | CS_CHANGED: received channel status data of the channel changed | Reading channel status data of that channel (page 1, 0x00..0x2F) |
 | 4..7 | 1 | U_CHANGED: received user data of the channel changed | Reading user data of that channel (page 1, 0x40..0x6F) |
 
-The comparison doesn't use a byte mask yet, so a source whose C or U data
-changes with every block sets the bit continuously.
+Which bytes count for CS_CHANGED and U_CHANGED is set by the change detection
+masks in board control (see there). After reset, the masks are 0, so no
+changes are reported.
 
 ### Address 0x76 (Remote command buffer)
 

@@ -97,6 +97,15 @@ public:
      */
     void setMode(Mode const &mode);
 
+    /** Set the change detection masks from board control.
+     * @param cs Channel status mask byte: bits 0..2 enable change detection
+     *           for bytes 0..5, 6..13, 14..21 of the left subchannel, bits
+     *           4..6 the same for the right subchannel.
+     * @param u  User data mask byte: bits 0..2 enable change detection for
+     *           byte 0, bytes 1..22, byte 23 of the left subchannel, bits
+     *           4..6 the same for the right subchannel.
+     */
+    void setChangeMask(uint8_t cs, uint8_t u);
 
     /** Write the cached register data to the SRC chip */
     void updateSrcCtrl() {
@@ -119,8 +128,10 @@ private:
     bool volatile hostCtl_;     //!< Control registers are under host control (passthrough)
     uint8_t cuRead_;            //!< Service request bits for page 1 data read in the current transfer
     Mode mode_;                 //!< Channel mode as set via board control
+    uint64_t volatile csEnable_;    //!< Bit per page 1 C buffer byte (0x00..0x2F) under change detection
+    uint64_t volatile uEnable_;     //!< Bit per page 1 U buffer byte (0x40..0x6F) under change detection
     int16_t delta_;             //!< Timestamp difference relative to BLS pulse
-    uint32_t changes_;          //!< Received blocks whose C or U data differed from the previous one
+    uint32_t changes_;          //!< Received blocks with C or U changes in the bytes under change detection
     Integration const &in_;     //!< Channel integration data
     SrcBus &bus_;               //!< SPI bus to the SRC4392 chips
     lpc865::Ftm &ftm_;          //!< Timer responsible for phase management

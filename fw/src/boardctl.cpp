@@ -52,6 +52,10 @@ uint8_t BoardControl::read(uint8_t reg) const {
     switch (reg) {
     case MODE: case MODE + 1: case MODE + 2: case MODE + 3:
         return newMode_[reg - MODE];
+    case CSMASK ... CSMASK + channels - 1:
+        return csMask_[reg - CSMASK];
+    case UMASK ... UMASK + channels - 1:
+        return uMask_[reg - UMASK];
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
         return sr_.mask(reg - SRMASK);
     case VERSION:
@@ -66,6 +70,20 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
     case MODE: case MODE + 1: case MODE + 2: case MODE + 3:
         newMode_[reg - MODE] = val & MODEMASK;
         break;
+    case CSMASK ... CSMASK + channels - 1: {
+        unsigned ch = reg - CSMASK;
+        csMask_[ch] = val & 0x77;
+        if (ch < chans_.size())
+            chans_[ch].setChangeMask(csMask_[ch], uMask_[ch]);
+        break;
+    }
+    case UMASK ... UMASK + channels - 1: {
+        unsigned ch = reg - UMASK;
+        uMask_[ch] = val & 0x77;
+        if (ch < chans_.size())
+            chans_[ch].setChangeMask(csMask_[ch], uMask_[ch]);
+        break;
+    }
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
         sr_.setMask(reg - SRMASK, val);
         break;
@@ -79,6 +97,8 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr)
     , expectReg_{false}
     , mode_{}
     , newMode_{}
+    , csMask_{}
+    , uMask_{}
     , chans_{chans}
     , sr_{sr}
 {
