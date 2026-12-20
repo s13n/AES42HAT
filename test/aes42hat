@@ -1,0 +1,569 @@
+#!/usr/bin/env python3
+"""Command line access to the AES42HAT control processor via I2C.
+
+Uses only the Python standard library; talks to /dev/i2c-N via the I2C_RDWR
+ioctl. The register model is described in fw/Readme.md ("I2C register maps").
+
+Run "aes42hat --help" or "aes42hat <command> --help" for usage.
+"""
+
+import argparse
+import ctypes
+import fcntl
+import json
+import os
+import sys
+import time
+
+# I2C target addresses
+ADDR_CHANNEL = 0x70     # 0x70..0x73: SRC4392 passthrough of channel A..D
+ADDR_BOARD = 0x74       # board control
+ADDR_SVCREQ = 0x75      # service request status
+
+# Board control registers
+REG_SRMASK = 0x04       # 8 bytes
+REG_MODE = 0x10         # one per channel
+REG_CSMASK = 0x14       # one per channel
+REG_UMASK = 0x18        # one per channel
+REG_VERSION = 0x7F
+
+CHANNELS = "ABCD"
+
+# Service request status bytes
+SR_SIZE = 8
+SR_BYTES = ["global", "error", "reserved", "controller", "A", "B", "C", "D"]
+SR_GLOBAL_BITS = ["restarted", "error", "reserved", "controller", "A", "B", "C", "D"]
+SR_CHANNEL_BITS = {"cs": 0x01, "u": 0x02}
+
+# Channel mode fields
+EXTLOOP = ["pi", "src", "dir", "input"]
+REMOTE = ["mode2", "mode3"]
+
+
+class Error(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------
+# I2C access
+
+class _Msg(ctypes.Structure):
+    _fields_ = [("addr", ctypes.c_uint16), ("flags", ctypes.c_uint16),
+                ("len", ctypes.c_uint16), ("buf", ctypes.POINTER(ctypes.c_uint8))]
+
+
+class _RdWr(ctypes.Structure):
+    _fields_ = [("msgs", ctypes.POINTER(_Msg)), ("nmsgs", ctypes.c_uint32)]
+
+
+I2C_RDWR = 0x0707
+I2C_M_RD = 0x0001
+
+
+class Bus:
+    def __init__(self, bus):
+        path = f"/dev/i2c-{bus}"
+        try:
+            self.fd = os.open(path, os.O_RDWR)
+        except OSError as e:
+            raise Error(f"cannot open {path}: {e.strerror}")
+
+    def transfer(self, addr, write=b"", read=0):
+        """One I2C transfer: optional write, then optional read after a
+        repeated start. Returns the bytes read."""
+        msgs = []
+        bufs = []
+        if write:
+            wb = (ctypes.c_uint8 * len(write))(*write)
+            bufs.append(wb)
+            msgs.append(_Msg(addr, 0, len(write), wb))
+        if read:
+            rb = (ctypes.c_uint8 * read)()
+            bufs.append(rb)
+            msgs.append(_Msg(addr, I2C_M_RD, read, rb))
+        arr = (_Msg * len(msgs))(*msgs)
+        data = _RdWr(arr, len(msgs))
+        try:
+            fcntl.ioctl(self.fd, I2C_RDWR, data)
+        except OSError as e:
+            raise Error(f"I2C transfer to 0x{addr:02X} failed: {e.strerror}")
+        return bytes(bufs[-1]) if read else b""
+
+    # register access with a register address byte
+    def read_regs(self, addr, reg, n):
+        return self.transfer(addr, bytes([reg]), n)
+
+    def write_regs(self, addr, reg, values):
+        self.transfer(addr, bytes([reg, *values]))
+
+
+class Hat:
+    def __init__(self, bus):
+        self.bus = Bus(bus)
+
+    # board control
+    def board_read(self, reg, n=1):
+        return self.bus.read_regs(ADDR_BOARD, reg, n)
+
+    def board_write(self, reg, *values):
+        self.bus.write_regs(ADDR_BOARD, reg, values)
+
+    # service request status
+    def status(self, n=SR_SIZE):
+        return self.bus.transfer(ADDR_SVCREQ, read=n)
+
+    def ack(self, values):
+        self.bus.transfer(ADDR_SVCREQ, bytes(values))
+
+    # SRC4392 passthrough; the MSB of the register address is the INC bit
+    def src_read(self, ch, reg, n=1, page=0):
+        addr = ADDR_CHANNEL + ch
+        if page:
+            self.bus.write_regs(addr, 0x7F, [page])
+        try:
+            # one transfer, so the controller doesn't update the data meanwhile
+            return self.bus.read_regs(addr, 0x80 | reg, n)
+        finally:
+            if page:
+                self.bus.write_regs(addr, 0x7F, [0])
+
+    def src_write(self, ch, reg, values, page=0):
+        addr = ADDR_CHANNEL + ch
+        if page:
+            self.bus.write_regs(addr, 0x7F, [page])
+        try:
+            self.bus.write_regs(addr, 0x80 | reg, values)
+        finally:
+            if page:
+                self.bus.write_regs(addr, 0x7F, [0])
+
+
+# --------------------------------------------------------------------------
+# helpers
+
+def parse_int(s, lo=0, hi=255):
+    try:
+        v = int(s, 0)
+    except ValueError:
+        raise Error(f"not a number: {s}")
+    if not lo <= v <= hi:
+        raise Error(f"out of range {lo}..{hi}: {s}")
+    return v
+
+
+def parse_bool(s):
+    t = s.lower()
+    if t in ("1", "on", "yes", "true"):
+        return True
+    if t in ("0", "off", "no", "false"):
+        return False
+    raise Error(f"not a boolean (on/off, 1/0): {s}")
+
+
+def parse_channel(s):
+    t = s.upper()
+    if len(t) == 1 and t in CHANNELS:
+        return CHANNELS.index(t)
+    raise Error(f"not a channel (A..D): {s}")
+
+
+def parse_channels(s):
+    if s.lower() == "all":
+        return list(range(4))
+    return [parse_channel(c) for c in s.split(",")]
+
+
+def emit(args, obj, text):
+    """Print obj as JSON with --json, else the text lines."""
+    if args.json:
+        print(json.dumps(obj))
+    else:
+        for line in text:
+            print(line)
+
+
+def hexbytes(b):
+    return " ".join(f"{x:02X}" for x in b)
+
+
+# --------------------------------------------------------------------------
+# service request status
+
+def decode_status(st):
+    g = st[0]
+    res = {"global": [n for i, n in enumerate(SR_GLOBAL_BITS) if g & (1 << i)]}
+    res["error"] = st[1]
+    res["controller"] = st[3]
+    for i, c in enumerate(CHANNELS):
+        d = st[4 + i]
+        res[c] = [n for n, m in SR_CHANNEL_BITS.items() if d & m]
+        rest = d & ~sum(SR_CHANNEL_BITS.values())
+        if rest:
+            res[c].append(f"0x{rest:02X}")
+    return res
+
+
+def status_text(st):
+    d = decode_status(st)
+    lines = ["raw:        " + hexbytes(st),
+             "global:     " + (", ".join(d["global"]) or "-"),
+             f"error:      0x{d['error']:02X}",
+             f"controller: 0x{d['controller']:02X}"]
+    for c in CHANNELS:
+        lines.append(f"channel {c}:  " + (", ".join(d[c]) or "-"))
+    return lines
+
+
+def cmd_status(hat, args):
+    st = hat.status()
+    obj = {"raw": list(st), **decode_status(st)}
+    emit(args, obj, status_text(st))
+
+
+def parse_sr_spec(specs):
+    """Parse items like 'restarted', 'A:cs', 'B:cs,u', 'error=0x03', 'all'
+    into 8 bytes, one per service request status byte."""
+    vals = [0] * SR_SIZE
+    for spec in specs:
+        t = spec.lower()
+        if t == "all":
+            vals = [0xFF] * SR_SIZE
+        elif t == "restarted":
+            vals[0] |= 0x01
+        elif "=" in spec:
+            name, v = spec.split("=", 1)
+            n = name.lower()
+            idx = [s.lower() for s in SR_BYTES].index(n) if n in [s.lower() for s in SR_BYTES] else None
+            if idx is None:
+                raise Error(f"unknown status byte: {name}")
+            vals[idx] = parse_int(v)
+        elif ":" in spec:
+            ch, bits = spec.split(":", 1)
+            i = parse_channel(ch)
+            for b in bits.split(","):
+                if b.lower() not in SR_CHANNEL_BITS:
+                    raise Error(f"unknown channel bit: {b} (cs, u)")
+                vals[4 + i] |= SR_CHANNEL_BITS[b.lower()]
+        else:
+            i = parse_channel(spec)
+            vals[4 + i] = 0xFF
+    return vals
+
+
+def cmd_ack(hat, args):
+    hat.ack(parse_sr_spec(args.items or ["all"]))
+
+
+def cmd_mask(hat, args):
+    if args.items:
+        vals = parse_sr_spec(args.items)
+        if args.add or args.remove:
+            cur = list(hat.board_read(REG_SRMASK, SR_SIZE))
+            vals = [(c | v) if args.add else (c & ~v) for c, v in zip(cur, vals)]
+        hat.board_write(REG_SRMASK, *vals)
+    m = hat.board_read(REG_SRMASK, SR_SIZE)
+    obj = {"raw": list(m), "restarted": bool(m[0] & 1),
+           "error": m[1], "controller": m[3],
+           **{c: [n for n, b in SR_CHANNEL_BITS.items() if m[4 + i] & b] for i, c in enumerate(CHANNELS)}}
+    lines = ["raw:        " + hexbytes(m),
+             f"restarted:  {'on' if m[0] & 1 else 'off'}",
+             f"error:      0x{m[1]:02X}",
+             f"controller: 0x{m[3]:02X}"]
+    for i, c in enumerate(CHANNELS):
+        lines.append(f"channel {c}:  " + (", ".join(obj[c]) or "-"))
+    if not args.items or args.verbose:
+        emit(args, obj, lines)
+
+
+def cmd_wait(hat, args):
+    """Wait until a service request is pending (status & mask), then print
+    the status. Polls via I2C."""
+    mask = hat.board_read(REG_SRMASK, SR_SIZE)
+    deadline = time.monotonic() + args.timeout if args.timeout else None
+    while True:
+        st = hat.status()
+        pending = (st[0] & mask[0] & 1) or any(st[i] & mask[i] for i in range(1, SR_SIZE))
+        if pending:
+            emit(args, {"raw": list(st), **decode_status(st)}, status_text(st))
+            return 0
+        if deadline and time.monotonic() >= deadline:
+            return 2
+        time.sleep(args.interval)
+
+
+# --------------------------------------------------------------------------
+# channel mode
+
+def decode_mode(m):
+    return {"passthru": bool(m & 0x01), "ext": EXTLOOP[(m >> 1) & 3],
+            "int": bool(m & 0x08), "phantom": bool(m & 0x10),
+            "remote": REMOTE[(m >> 5) & 1]}
+
+
+def encode_mode(d):
+    return ((0x01 if d["passthru"] else 0) | (EXTLOOP.index(d["ext"]) << 1)
+            | (0x08 if d["int"] else 0) | (0x10 if d["phantom"] else 0)
+            | (REMOTE.index(d["remote"]) << 5))
+
+
+def fmt_field(v):
+    return ("on" if v else "off") if isinstance(v, bool) else str(v)
+
+
+def cmd_mode(hat, args):
+    chans = parse_channels(args.channel)
+    sets = [s for s in args.items if "=" in s]
+    gets = [s for s in args.items if "=" not in s]
+    modes = {}
+    for ch in chans:
+        d = decode_mode(hat.board_read(REG_MODE + ch)[0])
+        for s in sets:
+            k, v = s.split("=", 1)
+            k = k.lower()
+            if k not in d:
+                raise Error(f"unknown mode field: {k} (passthru, ext, int, phantom, remote)")
+            if k == "ext":
+                if v.lower() not in EXTLOOP:
+                    raise Error(f"ext must be one of {', '.join(EXTLOOP)}")
+                d[k] = v.lower()
+            elif k == "remote":
+                if v.lower() not in REMOTE:
+                    raise Error(f"remote must be one of {', '.join(REMOTE)}")
+                d[k] = v.lower()
+            else:
+                d[k] = parse_bool(v)
+        if sets:
+            hat.board_write(REG_MODE + ch, encode_mode(d))
+            d = decode_mode(hat.board_read(REG_MODE + ch)[0])
+        modes[CHANNELS[ch]] = d
+    for g in gets:
+        if g.lower() not in decode_mode(0):
+            raise Error(f"unknown mode field: {g} (passthru, ext, int, phantom, remote)")
+    if sets and not gets and not args.verbose:
+        return
+    if gets:
+        # bare values for scripts: one line per channel, fields space separated
+        if args.json:
+            print(json.dumps({c: {g.lower(): d[g.lower()] for g in gets} for c, d in modes.items()}))
+        else:
+            for c, d in modes.items():
+                vals = " ".join(fmt_field(d[g.lower()]) for g in gets)
+                print(vals if len(modes) == 1 else f"{c} {vals}")
+        return
+    lines = [f"{c}: " + " ".join(f"{k}={fmt_field(v)}" for k, v in d.items()) for c, d in modes.items()]
+    emit(args, modes, lines)
+
+
+# --------------------------------------------------------------------------
+# change detection masks
+
+CS_GROUPS = ["0-5", "6-13", "14-21"]
+U_GROUPS = ["0", "1-22", "23"]
+
+
+def parse_cdmask(s, groups):
+    """'none', 'all', a number, or a comma separated list of L<group>/R<group>,
+    e.g. 'L0-5,R0-5', or 'L'/'R' for all groups of a subchannel."""
+    t = s.lower()
+    if t == "none":
+        return 0
+    if t == "all":
+        return 0x77
+    try:
+        return parse_int(s) & 0x77
+    except Error:
+        pass
+    v = 0
+    for item in t.split(","):
+        if item in ("l", "r"):
+            v |= 0x07 << (0 if item == "l" else 4)
+            continue
+        if len(item) < 2 or item[0] not in "lr" or item[1:] not in groups:
+            raise Error(f"bad mask item: {item} (L/R followed by one of {', '.join(groups)})")
+        v |= 1 << (groups.index(item[1:]) + (0 if item[0] == "l" else 4))
+    return v
+
+
+def fmt_cdmask(v, groups):
+    items = [f"{'LR'[s]}{g}" for s in (0, 1) for i, g in enumerate(groups) if v & (1 << (i + 4 * s))]
+    return ",".join(items) or "none"
+
+
+def cmd_cdmask(hat, args):
+    chans = parse_channels(args.channel)
+    for ch in chans:
+        if args.cs is not None:
+            hat.board_write(REG_CSMASK + ch, parse_cdmask(args.cs, CS_GROUPS))
+        if args.u is not None:
+            hat.board_write(REG_UMASK + ch, parse_cdmask(args.u, U_GROUPS))
+    if (args.cs is not None or args.u is not None) and not args.verbose:
+        return
+    obj = {}
+    lines = []
+    for ch in chans:
+        cs = hat.board_read(REG_CSMASK + ch)[0]
+        u = hat.board_read(REG_UMASK + ch)[0]
+        obj[CHANNELS[ch]] = {"cs": cs, "u": u}
+        lines.append(f"{CHANNELS[ch]}: cs=0x{cs:02X} ({fmt_cdmask(cs, CS_GROUPS)})"
+                     f" u=0x{u:02X} ({fmt_cdmask(u, U_GROUPS)})")
+    emit(args, obj, lines)
+
+
+# --------------------------------------------------------------------------
+# received / transmitted C and U data
+
+def split_subchannels(buf):
+    """Page 1/2 buffers interleave the subchannels: left at even, right at odd
+    addresses (SRC4392 data sheet, tables 5..8)."""
+    return buf[0::2], buf[1::2]
+
+
+def cmd_cudata(hat, args, base):
+    ch = parse_channel(args.channel)
+    page = 2 if args.tx else 1
+    if args.write:
+        if not args.tx:
+            raise Error("received data is read-only; use --tx to write transmit data")
+        vals = [parse_int(x) for x in args.write]
+        sub = 1 if args.right else 0
+        if len(vals) > 24:
+            raise Error("at most 24 bytes per subchannel")
+        # write byte by byte into the interleaved buffer, without auto-increment
+        # across the other subchannel's bytes
+        buf = bytearray(hat.src_read(ch, base, 48, page))
+        for i, v in enumerate(vals):
+            buf[2 * (args.offset + i) + sub] = v
+        hat.src_write(ch, base, buf, page)
+        return
+    buf = hat.src_read(ch, base, 48, page)
+    left, right = split_subchannels(buf)
+    obj = {"left": list(left), "right": list(right)}
+    sel = [("left", left), ("right", right)]
+    if args.left:
+        sel = sel[:1]
+    if args.right:
+        sel = sel[1:]
+    if args.json:
+        print(json.dumps({k: list(v) for k, v in sel}))
+    else:
+        for k, v in sel:
+            print(f"{k:5}: {hexbytes(v)}" if len(sel) > 1 else hexbytes(v))
+    return obj
+
+
+# --------------------------------------------------------------------------
+# SRC4392 registers
+
+def cmd_reg(hat, args):
+    ch = parse_channel(args.channel)
+    reg = parse_int(args.reg, 0, 0x7F)
+    if args.values:
+        vals = [parse_int(v) for v in args.values]
+        hat.src_write(ch, reg, vals, args.page)
+        return
+    vals = hat.src_read(ch, reg, args.count, args.page)
+    if args.json:
+        print(json.dumps({f"0x{reg + i:02X}": v for i, v in enumerate(vals)}))
+    elif args.count == 1:
+        print(f"0x{vals[0]:02X}")
+    else:
+        for i in range(0, len(vals), 16):
+            print(f"{reg + i:02X}: {hexbytes(vals[i:i + 16])}")
+
+
+def cmd_version(hat, args):
+    v = hat.board_read(REG_VERSION)[0]
+    emit(args, {"version": v}, [str(v)])
+
+
+# --------------------------------------------------------------------------
+
+def main(argv=None):
+    p = argparse.ArgumentParser(
+        prog="aes42hat",
+        description="Access the AES42HAT control processor via I2C (addresses 0x70..0x75).",
+        epilog="Channels are A..D; several channels as A,C or 'all'. Exit status: 0 ok, "
+               "1 error, 2 timeout (wait).")
+    p.add_argument("-b", "--bus", type=int, default=1, help="I2C bus number (default 1)")
+    p.add_argument("-j", "--json", action="store_true", help="output JSON")
+    p.add_argument("-v", "--verbose", action="store_true", help="print the result after setting")
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
+
+    s = sub.add_parser("version", help="firmware version")
+    s.set_defaults(func=cmd_version)
+
+    s = sub.add_parser("status", help="read the service request status (0x75)")
+    s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("ack", help="clear service request bits (write 1 to clear)",
+                       description="Items: 'all' (default), 'restarted', a channel (A..D, all its bits), "
+                                   "'A:cs', 'B:cs,u', or BYTE=VALUE with BYTE one of "
+                                   + ", ".join(SR_BYTES) + ".")
+    s.add_argument("items", nargs="*")
+    s.set_defaults(func=cmd_ack)
+
+    s = sub.add_parser("mask", help="show or set the service request mask (REQ line)",
+                       description="Without items: show the mask. With items (as for 'ack'): set the mask "
+                                   "to exactly these bits, or add/remove them with --add/--remove.")
+    s.add_argument("items", nargs="*")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--add", action="store_true", help="add the bits to the current mask")
+    g.add_argument("--remove", action="store_true", help="remove the bits from the current mask")
+    s.set_defaults(func=cmd_mask)
+
+    s = sub.add_parser("wait", help="wait for a service request (status & mask), then print the status")
+    s.add_argument("-t", "--timeout", type=float, default=0, help="seconds, 0 = forever (default)")
+    s.add_argument("-i", "--interval", type=float, default=0.02, help="poll interval in seconds")
+    s.set_defaults(func=cmd_wait)
+
+    s = sub.add_parser("mode", help="show or set the channel mode",
+                       description="Items: FIELD=VALUE sets, FIELD alone prints the bare value. Fields: "
+                                   "passthru=on|off, ext=pi|src|dir|input, int=on|off, phantom=on|off, "
+                                   "remote=mode2|mode3.")
+    s.add_argument("channel", help="A..D, A,C or all")
+    s.add_argument("items", nargs="*")
+    s.set_defaults(func=cmd_mode)
+
+    s = sub.add_parser("cdmask", help="show or set the change detection masks",
+                       description="Mask values: none, all, a number, or a list like L0-5,R0-5 "
+                                   f"(cs groups: {', '.join(CS_GROUPS)}; u groups: {', '.join(U_GROUPS)}); "
+                                   "L or R alone means all groups of that subchannel.")
+    s.add_argument("channel", help="A..D, A,C or all")
+    s.add_argument("--cs", help="channel status mask")
+    s.add_argument("--u", help="user data mask")
+    s.set_defaults(func=cmd_cdmask)
+
+    for name, base, what in (("cs", 0x00, "channel status"), ("u", 0x40, "user data")):
+        s = sub.add_parser(name, help=f"read {what} (received, or transmit with --tx), or write transmit {what}",
+                           description=f"Reads the 24 bytes of {what} per subchannel in one transfer. "
+                                       "With --tx and --write, writes transmit data starting at --offset.")
+        s.add_argument("channel", help="A..D")
+        s.add_argument("--tx", action="store_true", help="transmit data (page 2) instead of received (page 1)")
+        g = s.add_mutually_exclusive_group()
+        g.add_argument("-l", "--left", action="store_true", help="left subchannel only")
+        g.add_argument("-r", "--right", action="store_true", help="right subchannel only (also for --write)")
+        s.add_argument("-w", "--write", nargs="+", metavar="BYTE", help="bytes to write (needs --tx)")
+        s.add_argument("-o", "--offset", type=int, default=0, help="first byte for --write (0..23)")
+        s.set_defaults(func=lambda hat, a, base=base: cmd_cudata(hat, a, base))
+
+    s = sub.add_parser("reg", help="read or write SRC4392 registers via passthrough",
+                       description="Writes to page 0 only take effect when the channel is in passthrough mode.")
+    s.add_argument("channel", help="A..D")
+    s.add_argument("reg", help="register address")
+    s.add_argument("values", nargs="*", help="values to write (auto-increment)")
+    s.add_argument("-n", "--count", type=int, default=1, help="number of registers to read")
+    s.add_argument("-p", "--page", type=int, default=0, choices=(0, 1, 2), help="register page")
+    s.set_defaults(func=cmd_reg)
+
+    args = p.parse_args(argv)
+    try:
+        hat = Hat(args.bus)
+        rc = args.func(hat, args)
+        return rc if isinstance(rc, int) else 0
+    except Error as e:
+        print(f"aes42hat: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
