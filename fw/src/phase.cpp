@@ -13,6 +13,16 @@ namespace {
 
 constexpr int32_t framesPerBlock = 192;
 
+// Calibration, in units of 1/65536 frame, subtracted from the measured phase
+// so that 0 means the received preambles coincide with the transmitted ones
+// (see "Phase detection" in the Readme):
+// - The DIT starts its block 1.5 frames after the rising BLS edge
+//   (SRC4392 data sheet, figure 66; measured 1.504 frames).
+// - INT (RBTI) follows the received block start by 0.099 frame (2.06 us at
+//   48 kHz; only measured at 48 kHz, assumed to scale with the frame).
+constexpr int64_t blockStartDelay = 3 * PhaseMeter::phaseUnit / 2;
+constexpr int64_t rbtiDelay = 6488;
+
 int16_t saturate(int64_t v) {
     return v > INT16_MAX ? INT16_MAX : v <= INT16_MIN ? INT16_MIN + 1 : int16_t(v);
 }
@@ -122,6 +132,7 @@ void PhaseMeter::act() {
         int64_t num = int64_t(a.phaseSum) * refBlocks * framesPerBlock * phaseUnit;
         int64_t den = int64_t(a.phaseCount) * refTicks;
         int64_t ph = (num >= 0 ? num + den / 2 : num - den / 2) / den;
+        ph -= blockStartDelay + rbtiDelay;
         constexpr int64_t half = framesPerBlock * phaseUnit / 2;
         while (ph >= half)
             ph -= 2 * half;

@@ -400,9 +400,40 @@ is 163 ns with 8 bits and 5.1 ns with 13 bits (AES42 Annex C); the remaining
 noise is smoothed further by the controller and by the microphone's control
 voltage filter.
 
-The phase is not yet calibrated: it contains the delays from the actual block
-starts to the signals captured, which differ between BLS (transmitter) and
-RBTI (receiver). The offset is constant, but still unknown.
+Calibration: the phase is corrected so that 0 means that the received
+preambles coincide with the transmitted ones (apart from logic delays). Two
+constant delays separate the captured edges from the block starts:
+
+- The DIT block start is not at the rising BLS edge. As figure 66 of the
+  SRC4392 data sheet shows, the BLS output rises at a falling edge of the
+  DIT's internal SYNC clock (whose rising edges start the frames), lasts one
+  frame, and the block starts at the next rising SYNC edge, i.e. 1.5 frames
+  after the rising BLS edge. (Figure 71 concerns the receiver's BLS and SYNC on
+  the GPO pins, not these.) SYNC (pin 36) isn't wired, but it is LRCK inverted:
+  the rising BLS edge coincides with the rising LR edge within 3 ns.
+- INT (RBTI) follows the start of the received block by 0.099 frame (2.06 us).
+  This was only measured at 48 kHz; it is assumed to scale with the frame.
+
+`PhaseMeter` subtracts 1.599 frames from the measured phase. The block phase
+itself has no meaning for the mode 2 PLL, which only acts on the phase within
+a frame: after switching phantom power off and on, the CMD 42 locked at a
+different block phase each time (-89, +65, -23 frames), with the same phase
+within the frame.
+
+Measured with a Tektronix 7D20 (`test/phase7d20.py`, 25 ns per sample, edges
+interpolated) on AESOUT of channel A, which outputs the received signal
+(AESMUX = bypass), against LR and BLS, CMD 42 locked at 48 kHz:
+
+- Before the calibration, with target phase -0.401 frame: the X/Z preamble
+  started 1.6 ns ± 2.0 ns before the falling LR edge (the start of the left
+  frame in I2S, i.e. the DIT frame start), and 10415.5 ns ± 2.0 ns
+  (0.49994 frame) before the rising BLS edge.
+- The own transmitter (AESMUX temporarily set to the encoder): its Z preamble
+  starts 1.5041 frames after the rising BLS edge, with 86 ns of output delay;
+  standard deviation 5 ns, which shows the resolution of the measurement.
+- The phase of the CMD 42 varies by 24..26 ns rms from one frame to the next
+  (records about 4 s apart, uncorrelated), much more than the measurement's
+  5 ns, so this is the actual wander and jitter of the microphone.
 
 ### Mode 2 PLL
 
@@ -433,8 +464,9 @@ Phase frequency comparator (zero degree, i.e. a phase frequency detector):
 - It is linear within ± 1 period. Beyond, like a tri-state phase frequency
   detector, it stays on the same side, at the phase modulo one period; while
   the frequencies differ it averages to about ± 1/2 period.
-- The target phase (0x5A) is subtracted first; it is meant for compensating the
-  constant offset between BLS and the receiver's buffer transfer interrupt.
+- The target phase (0x5A) is subtracted first. The measured phase is already
+  calibrated (see "Phase detection"), so the default 0 aligns the received
+  frames with the transmitted ones; the target phase is for deliberate offsets.
 
 Loop controller, in LSB of the 13-bit word: B = Kp·x + D(s)·x, with
 D(s) = Kd·s / (1 + s·Kd/Dmax); output B·(1 + Ki/s) (series, as in figure C.2)
@@ -478,8 +510,9 @@ Further measurements with the CMD 42 (software 03.00), in lock:
   microphone's control voltage filter passes only 1/16 of that, which moves
   the phase by well below 1 ns. The 31..35 ns of measured phase error are
   therefore mostly measurement noise (about 20 ns expected for windows of
-  96 ms) and possibly wander of the microphone's clock; the actual jitter
-  needs an independent measurement (oscilloscope).
+  96 ms) and possibly wander of the microphone's clock. The oscilloscope
+  measurement (see "Phase detection") showed about 25 ns rms of actual phase
+  variation from frame to frame, though, so a good part is the microphone's.
 
 ### Fast mode
 
@@ -1004,7 +1037,7 @@ register set is developed incrementally.
 | 0x14..0x17 | Channel status change detection mask of channel A..D, see below |
 | 0x18..0x1B | User data change detection mask of channel A..D, see below |
 | 0x20..0x23 | Phantom voltage of channel A..D, in units of 0.1 V (read-only), see "Other functions"; reading clears PHANTOM_FAULT of the channel |
-| 0x30..0x3F | Phase of channel A..D relative to BLS, 4 bytes each, signed, little endian, in units of 1/65536 frame (read-only), see "Phase detection"; 0x80000000: invalid |
+| 0x30..0x3F | Phase of channel A..D relative to the transmitted blocks (calibrated), 4 bytes each, signed, little endian, in units of 1/65536 frame (read-only), see "Phase detection"; 0x80000000: invalid |
 | 0x40..0x47 | Frequency deviation of channel A..D, 2 bytes each, signed, little endian, in units of 0.01 ppm (read-only); 0x8000: invalid |
 | 0x50 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), see "Mode 2 PLL" |
 | 0x51 | PLL control: bit 0 parallel instead of series controller structure, bit 1 send 8-bit words (default 0) |
