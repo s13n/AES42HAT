@@ -488,6 +488,17 @@ the I2C interrupt low limits it. Should this cause trouble with the BCM2835,
 the bit-banged `i2c-gpio` driver of Linux, which supports clock stretching, is
 the remedy.
 
+The I2C controller of the Pi 5 (RP1, DesignWare) changes SDA only about 5 ns
+after the falling edge of SCL (measured with the 7D20: both edges fall within
+the same 25 ns sample). The I2C specification allows this, but expects a
+receiver to provide an internal SDA hold time of 300 ns. The I2C block of the
+LPC865 doesn't: it reads the following bit, so every 1 followed by a 0 is
+received as 0, and the target never recognizes its address. The firmware
+therefore delays SDA (PIO0_11) with the IOCON input filter: 3 cycles of a 10 MHz
+filter clock (IOCONCLKDIV0), i.e. about 300 ns. This works up to 400 kHz. The
+alternative on the host side would be the device tree property
+`i2c-sda-hold-time-ns`, but the board should work with any host as it is.
+
 #### Who controls the SRC4392
 
 A passthrough flag in the mode register of each channel (board control 0x74,

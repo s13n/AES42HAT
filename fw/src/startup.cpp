@@ -5,6 +5,7 @@
 import lpc8.LPC865;
 import lpc8.SYSCON;
 import lpc8.PMU;
+import lpc8.IOCON;
 
 #include "newlib_def.h"
 
@@ -75,6 +76,19 @@ inline int sysinit() {
     syscon.CLKOUTDIV = CLKOUTDIV{ .DIV=10 };    // divide by 10
     syscon.FCLKSEL[0] = FCLKSEL{ .SEL=FCLKSEL_::FRO_DIV };  // USART0 clock == 30 MHz
     syscon.FCLKSEL[5] = FCLKSEL{ .SEL=FCLKSEL_::FRO };      // I2C0 clock == 60 MHz
+    // SDA input filter, to give the I2C target an internal SDA hold time. Some
+    // controllers (e.g. the Pi 5's RP1) change SDA only ~5 ns after the
+    // falling SCL edge; without this the target reads the next bit and never
+    // recognizes its address. 3 filter clocks of 100 ns delay SDA by ~300 ns,
+    // the hold time the I2C specification expects receivers to provide.
+    syscon.IOCONCLKDIV0 = IOCONCLKDIV0{ .DIV=6 };           // 60 MHz / 6 = 10 MHz
+    {
+        auto &iocon = *i_IOCON.registers;
+        auto sda = iocon.PIO0_11.get();
+        sda.S_MODE = 3;         // reject pulses shorter than 3 filter clocks
+        sda.CLK_DIV = 0;        // filter clock from IOCONCLKDIV0
+        iocon.PIO0_11.set(sda);
+    }
     syscon.FCLKSEL2[0] = FCLKSEL2{ .SEL=FCLKSEL2_::FRO };   // SPI0 clock == 60 MHz
     syscon.FCLKSEL2[1] = FCLKSEL2{ .SEL=FCLKSEL2_::FRO };   // SPI1 clock == 60 MHz
     syscon.PINTSEL[0] = PINTSEL{ .INTPIN = 19 };    // INTA
