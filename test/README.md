@@ -109,3 +109,35 @@ for ch in A B C D; do
 done
 if [ "$(aes42hat mode A phantom)" = on ]; then echo "channel A powered"; fi
 ```
+
+## phase7d20.py
+
+Measures the frame phase of the received AES3 signal against LR or BLS with a
+Tektronix 7D20 digitizer via GPIB (NI GPIB-USB-HS, Linux GPIB driver,
+`python3-gpib`, instrument address 4): CH1 = LR or BLS, CH2 = AESOUT of a
+channel. AESOUT shows the received signal because the SRC4392 configuration
+selects the bypass multiplexer for it (AESMUX).
+
+```
+phase7d20.py [N [OUT.json]] [--ref lr|bls] [--fs RATE]
+```
+
+Takes N records (default 100) at 2 µs/div (25 ns per sample, 20.5 µs per
+record). Each record is frozen with `AQR HOLD:ON` before both waveform
+memories are read; otherwise they come from different sweeps. In each record,
+the reference edges and the AES3 preambles (X, Y, Z, recognized by their run
+lengths) are located by linear interpolation. The result is the time from the
+reference edge to the X/Z preamble start, modulo one frame; Y preambles count
+shifted by half a frame. The combinations are listed separately as a check;
+the statistics are taken around the circular mean. Records are about 4 s
+apart.
+
+- `--ref lr` (default), trigger AUTO: reference = falling LR edge, the start
+  of the left frame in I2S. Rising edges count shifted by half a frame (LR has
+  50 % duty).
+- `--ref bls`, trigger NORMAL on the rising edge: reference = rising BLS edge
+  (once per block), as captured by the firmware's phase meter. With the 7D20 on
+  the bench, `TRIGGER LEVEL:1.0,SLOPE:PLUS` worked; lower levels didn't
+  trigger or triggered on the wrong edge. A record mostly holds a single
+  preamble then, so the frame period is the nominal one (`--fs`, default
+  48000).
