@@ -74,26 +74,51 @@ void Channel::putRxByte(uint8_t val) {
     }
 }
 
-void Channel::applyGpo() {
+void Channel::applyMode() {
     auto regs = src_.regs();
-    regs[0x1B - 1] = std::byte(phantom_ ? 0x01 : 0x00);    // GPO1 = ENx: high or low
-    regs[0x1C - 1] = std::byte(mode3_ ? 0x01 : 0x00);      // GPO2 = M3x: high or low
+    auto reg = [&](uint8_t r) -> uint8_t { return uint8_t(regs[r - 1]); };
+    auto set = [&](uint8_t r, uint8_t v) { regs[r - 1] = std::byte(v); };
+    auto init = [&](uint8_t r) -> uint8_t { return uint8_t(in_.init.begin()[r - 1]); };
+
+    // Port A output source (AOUTS, 0x03 bits 5:4): its own input for internal
+    // loopback, else as configured in the init data
+    set(0x03, (reg(0x03) & ~0x30) | (mode_.intloop ? 0x00 : init(0x03) & 0x30));
+
+    // DIT input source (TXIS, 0x07 bits 4:3): Port A, Port B, DIR, SRC
+    uint8_t txis = 0;
+    switch (mode_.tx) {
+    case TxSource::pi:    txis = 0; break;
+    case TxSource::src:   txis = 3; break;
+    case TxSource::dir:   txis = 2; break;
+    case TxSource::input: txis = 0; break;      // not used, the line driver bypasses the DIT
+    }
+    set(0x07, (reg(0x07) & ~0x18) | (txis << 3));
+
+    // Line driver source (LDMUX, 0x08 bit 4) and bypass multiplexer (BYPMUX,
+    // 0x08 bits 7:6): for input loopback, the line receiver selected by the
+    // input multiplexer (RXMUX, 0x0D bits 1:0) goes straight to the line driver
+    uint8_t txc2 = reg(0x08) & ~0xD0;
+    if (mode_.tx == TxSource::input)
+        txc2 |= 0x10 | (reg(0x0D) & 0x03) << 6;
+    else
+        txc2 |= init(0x08) & 0xC0;
+    set(0x08, txc2);
+
+    // GPO1 = ENx, GPO2 = M3x: output low (0x00) or high (0x01)
+    set(0x1B, mode_.phantom ? 0x01 : 0x00);
+    set(0x1C, mode_.mode3 ? 0x01 : 0x00);
 }
 
-void Channel::setMode(bool host, bool phantom, bool mode3) {
-    bool changed = phantom != phantom_ || mode3 != mode3_;
-    phantom_ = phantom;
-    mode3_ = mode3;
-    if (host != hostCtl_) {
-        hostCtl_ = host;
-        if (host)
-            return;
+void Channel::setMode(Mode const &mode) {
+    bool wasHost = mode_.host;
+    bool changed = !(mode == mode_);
+    mode_ = mode;
+    hostCtl_ = mode.host;
+    if (mode.host || !changed)
+        return;             // under host control, the registers are the host's business
+    if (wasHost)
         src_.updateRegs(in_.init);  // back to the controller: restore its configuration
-        changed = true;
-    }
-    if (host || !changed)
-        return;
-    applyGpo();
+    applyMode();
     bus_.requestRegWrite(in_.in.addr);
 }
 
@@ -149,8 +174,7 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , txDirty_{true}
     , hostCtl_{false}
     , cuRead_{false}
-    , phantom_{false}
-    , mode3_{false}
+    , mode_{}
     , delta_{0}
     , changes_{0}
     , in_{in}
@@ -161,7 +185,7 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , src_{in.in}
 {
     src_.updateRegs(in_.init);
-    applyGpo();                 // phantom power off, mode 2
+    applyMode();                // no loopback, phantom power off, mode 2
     bus_.attach(in_.in.addr, this);
     pint_.attach(in_.irq, 4, *this);
 }

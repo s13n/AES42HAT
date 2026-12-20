@@ -25,8 +25,7 @@ import svcreq;
  * - 0x04..0x07 Service request mask, least significant byte first. Writing
  *   it clears ServiceRequest::restarted.
  * - 0x10..0x13 Mode of channel A..D, see the Mode bits. Takes effect at the
- *   end of the transfer. PASSTHRU, PHANTOM and REMOTE act; EXTLOOP and
- *   INTLOOP are only stored so far.
+ *   end of the transfer.
  * - 0x7F Firmware version.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback {
@@ -42,15 +41,16 @@ public:
         VERSION = 0x7F,
     };
 
-    /** Bits in the channel mode registers. */
-    enum Mode : uint8_t {
+    /** Fields of the channel mode registers. */
+    enum ModeBits : uint8_t {
         PASSTHRU = 0x01,    //!< SRC4392 control registers under host control
-        EXTLOOP = 0x02,     //!< External loopback: transmitter outputs the received signal
-        INTLOOP = 0x04,     //!< Internal loopback: the Pi receives its own I2S output
-        PHANTOM = 0x08,     //!< Phantom power on
-        REMOTE = 0x10,      //!< Remote control: 0 = mode 2, 1 = mode 3
-        MODEMASK = 0x1F,
+        EXTLOOP = 0x06,     //!< External loopback (2 bits): source of the transmitted signal
+        INTLOOP = 0x08,     //!< Internal loopback: the Pi receives its own I2S output
+        PHANTOM = 0x10,     //!< Phantom power on
+        REMOTE = 0x20,      //!< Remote control: 0 = mode 2, 1 = mode 3
+        MODEMASK = 0x3F,
     };
+    static constexpr unsigned EXTLOOP_SHIFT = 1;    //!< 0: Pi, 1: SRC, 2: receiver, 3: input
 
     bool select(uint8_t) override;
     void deselect() override;

@@ -26,7 +26,14 @@ void BoardControl::deselect() {
         if (newMode_[i] == mode_[i])
             continue;
         mode_[i] = newMode_[i];
-        chans_[i].setMode(mode_[i] & PASSTHRU, mode_[i] & PHANTOM, mode_[i] & REMOTE);
+        uint8_t m = mode_[i];
+        chans_[i].setMode({
+            .host = bool(m & PASSTHRU),
+            .tx = Channel::TxSource((m & EXTLOOP) >> EXTLOOP_SHIFT),
+            .intloop = bool(m & INTLOOP),
+            .phantom = bool(m & PHANTOM),
+            .mode3 = bool(m & REMOTE),
+        });
     }
 }
 

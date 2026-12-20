@@ -813,19 +813,24 @@ register set is developed incrementally.
 | .... | ....                  |
 | 0x7F | Firmware Version      |
 
-Channel mode register bits (EXTLOOP and INTLOOP are only stored so far).
-PHANTOM and REMOTE drive the ENx and M3x signals through GPO1 and GPO2 of the
-channel's SRC4392 (high = 1), but only while the controller is in control;
-under host control (PASSTHRU) the GPO registers are up to the host. After
-reset, phantom power is off and mode 2 is selected.
+Channel mode register bits. They only act while the controller is in control;
+under host control (PASSTHRU) the registers concerned are up to the host. After
+reset, all bits are 0: no loopback, phantom power off, mode 2.
 
-| Bit | Name | Meaning when 1 |
-|-----|------|----------------|
-| 0 | PASSTHRU | SRC4392 control registers under host control |
-| 1 | EXTLOOP | External loopback: the transmitter outputs the received signal |
-| 2 | INTLOOP | Internal loopback: the Pi receives its own I2S output |
-| 3 | PHANTOM | Phantom power on (ENx, GPO1) |
-| 4 | REMOTE | Remote control in mode 3 instead of mode 2 (M3x, GPO2); only relevant with phantom power on |
+| Bit | Name | Meaning |
+|-----|------|---------|
+| 0 | PASSTHRU | 1: SRC4392 control registers under host control |
+| 2:1 | EXTLOOP | Source of the transmitted signal: 0 = the Pi (Port A, no loopback), 1 = SRC output, 2 = receiver (DIR) output, 3 = input: the line receiver selected by the input multiplexer, routed to the line driver via the bypass multiplexer |
+| 3 | INTLOOP | 1: Port A outputs its own input, i.e. the Pi receives its own I2S output |
+| 4 | PHANTOM | 1: Phantom power on (ENx, GPO1 high) |
+| 5 | REMOTE | Remote control in mode 2 (0) or mode 3 (1) (M3x, GPO2); only relevant with phantom power on |
+
+The SRC4392 register fields concerned: TXIS (0x07 bits 4:3) for EXTLOOP 0..2;
+LDMUX (0x08 bit 4) and BYPMUX (0x08 bits 7:6, set equal to RXMUX in 0x0D) for
+EXTLOOP 3; AOUTS (0x03 bits 5:4) for INTLOOP; GPO1/GPO2 (0x1B/0x1C) for PHANTOM
+and REMOTE. Without INTLOOP, AOUTS is as in the controller's configuration (SRC).
+Receiver loopback (2) only gives a clean signal when the input is synchronous
+to the local clock.
 
 ### Address 0x75 (Service request status)
 

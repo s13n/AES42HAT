@@ -70,16 +70,32 @@ public:
     void txPrepare(SrcBus::TxBlock &) override;
     void regPrepare(SrcBus::RegBlock &) override;
 
+    /** Source of the transmitted signal (external loopback). */
+    enum class TxSource : uint8_t {
+        pi,         //!< Port A, i.e. the Pi's I2S output (no loopback)
+        src,        //!< Output of the SRC
+        dir,        //!< Output of the receiver (DIR)
+        input,      //!< Line receiver selected by the input multiplexer, via the bypass multiplexer
+    };
+
+    /** Channel mode, as set via board control. */
+    struct Mode {
+        bool host = false;      //!< Control registers under host control (passthrough)
+        TxSource tx = TxSource::pi;
+        bool intloop = false;   //!< Port A outputs its own input: the Pi receives its own output
+        bool phantom = false;   //!< Phantom power on (ENx, driven by GPO1)
+        bool mode3 = false;     //!< Remote control in mode 3 instead of mode 2 (M3x, driven by GPO2)
+        bool operator==(Mode const &) const = default;
+    };
+
     /** Apply the channel mode from board control.
-     * @param host    Control registers under host control (passthrough).
-     *                Handing them back restores the controller's configuration.
-     * @param phantom Phantom power on (ENx, driven by GPO1).
-     * @param mode3   Remote control in mode 3 instead of mode 2 (M3x, driven by GPO2).
      *
-     * Phantom power and mode only act while the controller is in control; under
-     * host control, GPO1 and GPO2 are the host's business.
+     * Handing the control registers back from the host restores the
+     * controller's configuration. All other mode settings only act while the
+     * controller is in control; under host control, the registers concerned
+     * are the host's business.
      */
-    void setMode(bool host, bool phantom, bool mode3);
+    void setMode(Mode const &mode);
 
     /** Write the cached register data to the SRC chip */
     void updateSrcCtrl() {
@@ -91,7 +107,7 @@ public:
     Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint, ServiceRequest &sr);
 
 private:
-    void applyGpo();            //!< Set GPO1/GPO2 in the image from phantom_ and mode3_
+    void applyMode();           //!< Set the mode dependent register fields in the image
 
     uint8_t addr_;              //!< Current register address byte (MSB = INC bit) in I2C access
     bool expectReg_;            //!< True when expecting register address byte from I2C
@@ -101,8 +117,7 @@ private:
     bool volatile txDirty_;     //!< Page 2 (DIT CS&U data) changed by the host
     bool volatile hostCtl_;     //!< Control registers are under host control (passthrough)
     bool cuRead_;               //!< Host read page 1 data in the current transfer
-    bool phantom_;              //!< Phantom power on
-    bool mode3_;                //!< Remote control in mode 3
+    Mode mode_;                 //!< Channel mode as set via board control
     int16_t delta_;             //!< Timestamp difference relative to BLS pulse
     uint32_t changes_;          //!< Received blocks whose C or U data differed from the previous one
     Integration const &in_;     //!< Channel integration data
