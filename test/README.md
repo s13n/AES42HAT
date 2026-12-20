@@ -20,7 +20,7 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 | Command | Function |
 |---------|----------|
 | `version` | Firmware version |
-| `voltage [CH]` | Phantom voltages in V (bare value for a single channel) |
+| `voltage [CH]` | Phantom voltages in V (bare value for a single channel); clears the phantom fault bit of the channels read |
 | `status` | Service request status (0x75), decoded |
 | `ack [ITEM...]` | Clear service request bits (default: all) |
 | `mask [ITEM...] [--add\|--remove]` | Show or set the service request mask (REQ line) |
@@ -32,7 +32,7 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 | `reg CH REG [VALUE...] [-n COUNT] [-p PAGE]` | Read or write SRC4392 registers (passthrough) |
 
 Service request items (`ack`, `mask`): `all`, `restarted`, a channel (all its
-bits), `A:cs`, `B:cs,u`, or `BYTE=VALUE` with BYTE one of global, error,
+bits), `A:cs`, `B:cs,u,phantom`, or `BYTE=VALUE` with BYTE one of global, error,
 reserved, controller, A..D.
 
 Mode fields: `passthru=on|off`, `ext=pi|src|dir|input`, `int=on|off`,

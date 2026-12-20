@@ -218,7 +218,7 @@ static Channel chan[4] = {
 static Clkmgr clkmgr{pint, srcbus, 4};
 // The WKT runs from the low power oscillator (CLKSEL = 1), nominally 10 kHz
 // but with a wide tolerance; about one measurement per second is enough.
-static PhantomMonitor phantom{ i_ADC0, wkt, 10000 };
+static PhantomMonitor phantom{ i_ADC0, wkt, 10000, svcreq };
 static BoardControl boardctl{ chan, svcreq, phantom };
 
 // Operational parameters for target mode I2C0: addresses 0x70..0x77; those

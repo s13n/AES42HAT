@@ -29,7 +29,8 @@ import phantom;
  *   end of the transfer.
  * - 0x14..0x17 Channel status change detection mask of channel A..D.
  * - 0x18..0x1B User data change detection mask of channel A..D.
- * - 0x20..0x23 Phantom voltage of channel A..D in units of 0.1 V (read-only).
+ * - 0x20..0x23 Phantom voltage of channel A..D in units of 0.1 V (read-only);
+ *   reading it clears ServiceRequest::PHANTOM_FAULT of the channel.
  * - 0x7F Firmware version.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback {
@@ -67,7 +68,7 @@ public:
     BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom);
 
 private:
-    uint8_t read(uint8_t reg) const;
+    uint8_t read(uint8_t reg);
     void write(uint8_t reg, uint8_t val);
 
     uint8_t addr_;          //!< Current register address

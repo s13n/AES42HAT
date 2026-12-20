@@ -37,7 +37,7 @@ CHANNELS = "ABCD"
 SR_SIZE = 8
 SR_BYTES = ["global", "error", "reserved", "controller", "A", "B", "C", "D"]
 SR_GLOBAL_BITS = ["restarted", "error", "reserved", "controller", "A", "B", "C", "D"]
-SR_CHANNEL_BITS = {"cs": 0x01, "u": 0x02}
+SR_CHANNEL_BITS = {"cs": 0x01, "u": 0x02, "phantom": 0x04}
 
 # Channel mode fields
 EXTLOOP = ["pi", "src", "dir", "input"]
@@ -246,7 +246,7 @@ def parse_sr_spec(specs):
             i = parse_channel(ch)
             for b in bits.split(","):
                 if b.lower() not in SR_CHANNEL_BITS:
-                    raise Error(f"unknown channel bit: {b} (cs, u)")
+                    raise Error(f"unknown channel bit: {b} (cs, u, phantom)")
                 vals[4 + i] |= SR_CHANNEL_BITS[b.lower()]
         else:
             i = parse_channel(spec)
@@ -531,6 +531,7 @@ def cmd_reg(hat, args):
 
 def cmd_voltage(hat, args):
     chans = parse_channels(args.channel)
+    # only the channels asked for: reading clears their phantom fault bit
     v = {ch: hat.board_read(REG_VPHANTOM + ch)[0] for ch in chans}
     obj = {CHANNELS[ch]: v[ch] / 10 for ch in chans}
     if args.json:

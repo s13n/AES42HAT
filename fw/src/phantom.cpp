@@ -26,6 +26,10 @@ constexpr uint32_t rTop = 48700, rBottom = 12000;
 constexpr uint32_t scale = uint32_t((uint64_t(vrefMilliVolt) * (rTop + rBottom) * 65536)
                                     / (uint64_t(4095) * rBottom * 100));
 
+// AES42: 10 V +/- 0.5 V at the source, in units of 0.1 V
+constexpr uint8_t vMin = 95, vMax = 105;
+constexpr uint8_t settleCount = 2;          // measurements skipped after switching on
+
 // Sequence A: channels 0..3 (PVA..PVD), 7 extra sample clocks, software triggered
 constexpr SEQ_CTRLA sequence{ .CHANNELS = 0x0F, .TSAMP = 7, .MODE = 1, .SEQ_ENA = 1 };
 
@@ -47,15 +51,31 @@ void PhantomMonitor::act() {
             auto dat = ch == channels - 1 ? last : hw.DAT[ch].get();
             uint32_t v = (dat.RESULT * scale + 0x8000) >> 16;
             voltage_[ch] = v > 255 ? 255 : uint8_t(v);
+            if (!expected_[ch])
+                continue;
+            if (settle_[ch]) {
+                settle_[ch] = settle_[ch] - 1;
+                continue;
+            }
+            if (voltage_[ch] < vMin || voltage_[ch] > vMax)
+                sr_.set(ServiceRequest::channel(ch), ServiceRequest::PHANTOM_FAULT);
         }
         ++count_;
     }
     wkt_.start(period_, *this);
 }
 
-PhantomMonitor::PhantomMonitor(Intgr const &adc, lpc865::Wkt &wkt, uint32_t period)
+void PhantomMonitor::expect(unsigned ch, bool on) {
+    if (ch >= channels || on == expected_[ch])
+        return;
+    settle_[ch] = settleCount;
+    expected_[ch] = on;
+}
+
+PhantomMonitor::PhantomMonitor(Intgr const &adc, lpc865::Wkt &wkt, uint32_t period, ServiceRequest &sr)
     : adc_{adc}
     , wkt_{wkt}
+    , sr_{sr}
     , period_{period}
 {
     auto &hw = *adc_.registers;

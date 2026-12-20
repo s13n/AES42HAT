@@ -227,7 +227,19 @@ thread context converts all four channels in one software triggered sequence.
 The results are available in board control registers 0x20..0x23 as 8-bit values
 in units of 0.1 V. Their accuracy depends on VDDA and the resistor tolerances,
 which is good enough to detect faults (measured: 10.0..10.1 V on all channels
-with phantom power on). CMPVREF is not enabled in the switch matrix, as it would
+with phantom power on).
+
+Where the controller has phantom power switched on (PHANTOM set, PASSTHRU not
+set), each measurement is checked against 10 V ± 0.5 V, the value AES42
+specifies at the source. A deviation sets PHANTOM_FAULT in the channel's
+service request detail byte (see 0x75). The first two measurements after
+switching on are skipped, so the rising voltage doesn't cause a false alarm.
+Under host control (PASSTHRU), the firmware doesn't know whether phantom power
+is on, so there is no check. The bit is latched, so that a short fault isn't
+lost. Note that the mode 2 remote control pulses (12 V) will need to be taken
+into account once they are implemented.
+
+CMPVREF is not enabled in the switch matrix, as it would
 share PIO0_6 with ADC_1 (PVB).
 
 Host communication, microphone synchronization and remote control are described
@@ -824,7 +836,7 @@ register set is developed incrementally.
 | 0x10..0x13 | Mode of channel A..D, see below; takes effect at the end of the transfer |
 | 0x14..0x17 | Channel status change detection mask of channel A..D, see below |
 | 0x18..0x1B | User data change detection mask of channel A..D, see below |
-| 0x20..0x23 | Phantom voltage of channel A..D, in units of 0.1 V (read-only), see "Other functions" |
+| 0x20..0x23 | Phantom voltage of channel A..D, in units of 0.1 V (read-only), see "Other functions"; reading clears PHANTOM_FAULT of the channel |
 | .... | ....                  |
 | 0x7F | Firmware Version      |
 
@@ -909,6 +921,7 @@ Detail bits defined so far:
 |------|-----|---------|-----------------------|
 | 4..7 | 0 | CS_CHANGED: received channel status data of the channel changed | Reading channel status data of that channel (page 1, 0x00..0x2F) |
 | 4..7 | 1 | U_CHANGED: received user data of the channel changed | Reading user data of that channel (page 1, 0x40..0x6F) |
+| 4..7 | 2 | PHANTOM_FAULT: phantom voltage outside 10 V ± 0.5 V (AES42), while the controller has phantom power switched on | Reading the phantom voltage of that channel (board control 0x20..0x23); set again at the next measurement if the fault persists |
 
 Which bytes count for CS_CHANGED and U_CHANGED is set by the change detection
 masks in board control (see there). After reset, the masks are 0, so no

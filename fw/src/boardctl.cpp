@@ -22,6 +22,8 @@ void BoardControl::deselect() {
             continue;
         mode_[i] = newMode_[i];
         uint8_t m = mode_[i];
+        // The voltage is only checked where the controller switches phantom power
+        phantom_.expect(i, (m & PHANTOM) && !(m & PASSTHRU));
         chans_[i].setMode({
             .host = bool(m & PASSTHRU),
             .tx = Channel::TxSource((m & EXTLOOP) >> EXTLOOP_SHIFT),
@@ -48,7 +50,7 @@ void BoardControl::putRxByte(uint8_t val) {
     addr_ = (addr_ + 1) & 0x7F;
 }
 
-uint8_t BoardControl::read(uint8_t reg) const {
+uint8_t BoardControl::read(uint8_t reg) {
     switch (reg) {
     case MODE: case MODE + 1: case MODE + 2: case MODE + 3:
         return newMode_[reg - MODE];
@@ -57,6 +59,7 @@ uint8_t BoardControl::read(uint8_t reg) const {
     case UMASK ... UMASK + channels - 1:
         return uMask_[reg - UMASK];
     case VPHANTOM ... VPHANTOM + channels - 1:
+        sr_.clear(ServiceRequest::channel(reg - VPHANTOM), ServiceRequest::PHANTOM_FAULT);
         return phantom_.voltage(reg - VPHANTOM);
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
         return sr_.mask(reg - SRMASK);
