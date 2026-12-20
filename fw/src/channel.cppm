@@ -19,6 +19,7 @@ import ftm_drv;
 import pint_drv;
 import srcbus;
 import svcreq;
+import phase;
 
 /** Object representing an AES42 channel.
  *
@@ -26,7 +27,9 @@ import svcreq;
  * It processes the interrupt coming from the interrupt pin of the SRC4392,
  * which is received as a pin interrupt, but also triggers a capture event
  * on FTM0. The capture event doesn't cause an interrupt, even though it
- * could, because pin interrupts are more direct and efficient.
+ * could, because pin interrupts are more direct and efficient. The interrupt
+ * passes the capture, and that of the reference channel (BLS), to the phase
+ * meter.
  *
  * In normal operation, the interrupt is set up to fire once for each block
  * received on the DIR of the channel. This signals that
@@ -118,7 +121,7 @@ public:
      * user data per IEC 62537, as a microphone in (Schoeps) console mode does. */
     bool consoleMode() const;
 
-    Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint, ServiceRequest &sr);
+    Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint, ServiceRequest &sr, PhaseMeter &phase);
 
 private:
     void applyMode();           //!< Set the mode dependent register fields in the image
@@ -134,13 +137,13 @@ private:
     Mode mode_;                 //!< Channel mode as set via board control
     uint64_t volatile csEnable_;    //!< Bit per page 1 C buffer byte (0x00..0x2F) under change detection
     uint64_t volatile uEnable_;     //!< Bit per page 1 U buffer byte (0x40..0x6F) under change detection
-    int16_t delta_;             //!< Timestamp difference relative to BLS pulse
     uint32_t changes_;          //!< Received blocks with C or U changes in the bytes under change detection
     Integration const &in_;     //!< Channel integration data
     SrcBus &bus_;               //!< SPI bus to the SRC4392 chips
     lpc865::Ftm &ftm_;          //!< Timer responsible for phase management
     lpc865::Pint &pint_;        //!< Pin interrupt driver
     ServiceRequest &sr_;        //!< Service request status towards the host
+    PhaseMeter &phase_;         //!< Phase and frequency measurement
     src4392::Src4392 src_;      //!< Host side image of the SRC4392
 };
 

@@ -15,6 +15,7 @@ import channel;
 import svcreq;
 import phantom;
 import remote;
+import phase;
 
 /** AES42HAT specific register set for the host.
  *
@@ -34,6 +35,12 @@ import remote;
  * - 0x18..0x1B User data change detection mask of channel A..D.
  * - 0x20..0x23 Phantom voltage of channel A..D in units of 0.1 V (read-only);
  *   reading it clears ServiceRequest::PHANTOM_FAULT of the channel.
+ * - 0x30..0x3F Phase of channel A..D relative to BLS, 32 bits signed, little
+ *   endian, in units of 1/65536 frame (read-only, see PhaseMeter); 0x80000000
+ *   when invalid.
+ * - 0x40..0x47 Frequency deviation of channel A..D, 16 bits signed, little
+ *   endian, in units of 0.01 ppm (read-only); 0x8000 when invalid.
+ *   Phase and frequency are latched at the start of a read transfer.
  * - 0x7F Firmware version.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback {
@@ -50,6 +57,8 @@ public:
         CSMASK = 0x14,      //!< Channel status change detection mask, one per channel
         UMASK = 0x18,       //!< User data change detection mask, one per channel
         VPHANTOM = 0x20,    //!< Phantom voltage, one per channel, 0.1 V units, read-only
+        PHASE = 0x30,       //!< Phase, 4 bytes per channel, 1/65536 frame, read-only
+        FREQ = 0x40,        //!< Frequency deviation, 2 bytes per channel, 0.01 ppm, read-only
         VERSION = 0x7F,
     };
 
@@ -70,7 +79,7 @@ public:
     uint8_t getTxByte() override;
     void putRxByte(uint8_t) override;
 
-    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote);
+    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase);
 
 private:
     uint8_t read(uint8_t reg);
@@ -82,10 +91,13 @@ private:
     uint8_t newMode_[channels]; //!< Channel modes as written by the host
     uint8_t csMask_[channels];  //!< Channel status change detection masks
     uint8_t uMask_[channels];   //!< User data change detection masks
+    int32_t phase_[channels];   //!< Phases latched at the start of a read transfer
+    int16_t freq_[channels];    //!< Frequency deviations, likewise
     std::span<Channel> chans_;
     ServiceRequest &sr_;
     PhantomMonitor &phantom_;
     RemoteControl &remote_;
+    PhaseMeter &phaseMeter_;
 };
 
 //!@}

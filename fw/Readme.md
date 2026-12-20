@@ -365,6 +365,45 @@ so the interrupt signal should not merely cause a capture in TIM0, but the
 interrupt service routine should also schedule the data transfer using the SPI
 interface.
 
+Implementation (module `phase`, class `PhaseMeter`): as wired, FTM0 channel 0
+captures the rising edge of BLS and channels 2..5 the falling edges of INTA..INTD
+(see "FTM0 operation"), contrary to the channel numbers above. The SRC4392 assert
+INT for the receiver buffer transfer (RBTI), once per received block. FTM0 runs
+from the system clock divided by 8, i.e. 7.5 MHz (133 ns per count); the 16-bit
+counter wraps after 8.7 ms, longer than a block at 32 kHz. The BLS pin interrupt
+(Clkmgr) and the INTx pin interrupts (Channel) pass the captures on:
+
+- The phase of a received block is its capture minus the latest BLS capture,
+  reduced to ± half a reference block, using the latest BLS period.
+- All phases of a window are averaged, none is dropped. Each sample is
+  unwrapped against the previous one, so a phase drifting across ± half a
+  block still averages correctly. The mode 2 PLL ends the window (`close()`)
+  whenever it sends a synchronization word, so each word is based on all
+  blocks since the previous one (about 6 per second, i.e. some 40 blocks at
+  48 kHz). Without that, a window ends after 64 BLS periods (256 ms at 48 kHz).
+- The frequency deviation is the ratio of the mean BLS period to the mean
+  received block period over the window. The FTM clock (FRO) cancels out. A
+  missing interrupt is recognized from the period and counted as two blocks.
+- At the end of the window the sums go to the thread, which converts the phase
+  to units of 1/65536 frame (± 96 frames; finer than the 13-bit control word,
+  whose LSB is 1/4096 frame) and the deviation to units of 0.01 ppm. Board
+  control registers 0x30..0x47 hold the results, invalid for a channel with
+  fewer than 4 blocks in the window.
+
+Measured with a CMD 42 in mode 1 (free running) on channel A, windows of 64
+blocks: the deviation read −31.7 ppm (standard deviation 1.1 ppm per window),
+and the phase drifted by 0.390 frames per window, which corresponds to the
+same −31.7 ppm. The noise of the phase was about 12 ns per value (from the
+variation of the drift between windows), close to what the quantization of
+133 ns per count, averaged over 64 blocks, allows. The LSB of the control word
+is 163 ns with 8 bits and 5.1 ns with 13 bits (AES42 Annex C); the remaining
+noise is smoothed further by the controller and by the microphone's control
+voltage filter.
+
+The phase is not yet calibrated: it contains the delays from the actual block
+starts to the signals captured, which differ between BLS (transmitter) and
+RBTI (receiver). The offset is constant, but still unknown.
+
 ### Fast mode
 
 The AES42 standard supports two different communication speeds for the remote
@@ -875,6 +914,8 @@ register set is developed incrementally.
 | 0x14..0x17 | Channel status change detection mask of channel A..D, see below |
 | 0x18..0x1B | User data change detection mask of channel A..D, see below |
 | 0x20..0x23 | Phantom voltage of channel A..D, in units of 0.1 V (read-only), see "Other functions"; reading clears PHANTOM_FAULT of the channel |
+| 0x30..0x3F | Phase of channel A..D relative to BLS, 4 bytes each, signed, little endian, in units of 1/65536 frame (read-only), see "Phase detection"; 0x80000000: invalid |
+| 0x40..0x47 | Frequency deviation of channel A..D, 2 bytes each, signed, little endian, in units of 0.01 ppm (read-only); 0x8000: invalid |
 | .... | ....                  |
 | 0x7F | Firmware Version      |
 

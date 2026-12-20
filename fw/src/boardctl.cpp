@@ -13,6 +13,12 @@ bool BoardControl::select(uint8_t tgt) {
     if ((tgt >> 1) != address)
         return false;
     expectReg_ = !(tgt & 0x01);
+    if (!expectReg_) {
+        for (unsigned i = 0; i < channels; ++i) {
+            phase_[i] = phaseMeter_.phase(i);
+            freq_[i] = phaseMeter_.frequency(i);
+        }
+    }
     return true;
 }
 
@@ -64,6 +70,10 @@ uint8_t BoardControl::read(uint8_t reg) {
     case VPHANTOM ... VPHANTOM + channels - 1:
         sr_.clear(ServiceRequest::channel(reg - VPHANTOM), ServiceRequest::PHANTOM_FAULT);
         return phantom_.voltage(reg - VPHANTOM);
+    case PHASE ... PHASE + 4 * channels - 1:
+        return uint32_t(phase_[(reg - PHASE) / 4]) >> ((reg - PHASE) % 4 * 8);
+    case FREQ ... FREQ + 2 * channels - 1:
+        return uint16_t(freq_[(reg - FREQ) / 2]) >> ((reg - FREQ) % 2 * 8);
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
         return sr_.mask(reg - SRMASK);
     case CONSOLE:
@@ -105,17 +115,20 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
     }
 }
 
-BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote)
+BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase)
     : addr_{0}
     , expectReg_{false}
     , mode_{}
     , newMode_{}
     , csMask_{}
     , uMask_{}
+    , phase_{}
+    , freq_{}
     , chans_{chans}
     , sr_{sr}
     , phantom_{phantom}
     , remote_{remote}
+    , phaseMeter_{phase}
 {
 }
 

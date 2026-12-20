@@ -155,11 +155,7 @@ bool Channel::consoleMode() const {
 }
 
 void Channel::isr() {
-    uint16_t ts1 = ftm_.getCount();
-    uint16_t capt = ftm_.getCapture(in_.tch);
-    uint16_t ref = ftm_.getCapture(in_.rch);
-    uint16_t ts2 = ftm_.getCount();
-    delta_ = capt - ref;
+    phase_.block(in_.in.addr, ftm_.getCapture(in_.tch), ftm_.getCapture(in_.rch));
     pint_.disable(in_.irq);     // re-enabled when the receive sequence has completed
     bus_.requestRx(in_.in.addr);
 }
@@ -198,7 +194,7 @@ void Channel::regPrepare(SrcBus::RegBlock &blk) {
         blk[i] = uint8_t(regs[i]);
 }
 
-Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint, ServiceRequest &sr)
+Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint, ServiceRequest &sr, PhaseMeter &phase)
     : addr_{0}
     , expectReg_{false}
     , page_{0}
@@ -210,13 +206,13 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , mode_{}
     , csEnable_{0}
     , uEnable_{0}
-    , delta_{0}
     , changes_{0}
     , in_{in}
     , bus_{bus}
     , ftm_{ftm}
     , pint_{pint}
     , sr_{sr}
+    , phase_{phase}
     , src_{in.in}
 {
     src_.updateRegs(in_.init);

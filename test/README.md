@@ -21,6 +21,7 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 |---------|----------|
 | `version` | Firmware version |
 | `voltage [CH]` | Phantom voltages in V (bare value for a single channel); clears the phantom fault bit of the channels read |
+| `phase [CH]` | Phase of the received block start relative to BLS in frames, and frequency deviation in ppm, measured over 64 transmit blocks; `invalid` without a signal |
 | `status` | Service request status (0x75), decoded |
 | `remote CH [BYTE...] [--clear] [--repeat on\|off]` | Write the remote command buffer (command, data, ...) or show it |
 | `console [CH\|off]` | Select the channel that receives console data from the host UART |
@@ -76,6 +77,7 @@ aes42hat mode A phantom=on remote=mode2      # phantom power on channel A
 aes42hat mode all ext=src                    # all transmitters send the SRC output
 aes42hat mode A phantom                      # prints "on" or "off"
 aes42hat voltage A                           # phantom voltage, e.g. 10.0
+aes42hat -j phase A                          # {"A": {"phase": -40.12759, "ppm": -32.32}}
 aes42hat remote A 0x02 0x18                  # direct command 2: gain +6 dB, sent once
 aes42hat cdmask A --cs L,R --u none          # report channel status changes
 aes42hat mask --add A:cs                     # ... on the REQ line

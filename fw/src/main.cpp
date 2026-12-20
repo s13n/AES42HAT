@@ -22,6 +22,7 @@ import svcreq;
 import boardctl;
 import phantom;
 import remote;
+import phase;
 import console;
 import lpc8.LPC865;
 import lpc8.LPC86x;
@@ -211,19 +212,20 @@ void setServiceRequest(bool on);
 static ServiceRequest svcreq{ setServiceRequest };  // REQ/ISP line and service request status
 static SrcBus srcbus{ i_SPI0, dma };        // SRC4392 control communication via SPI0
 static Spi spi1{ i_SPI1, nvicException(Connection::SPI1_SPI), nullptr };    // Wordclock generation
+static PhaseMeter phasemeter;               // Phase and frequency of the receivers
 static Channel chan[4] = {
-    { i_channel[0], srcbus, ftm0, pint, svcreq },
-    { i_channel[1], srcbus, ftm0, pint, svcreq },
-    { i_channel[2], srcbus, ftm0, pint, svcreq },
-    { i_channel[3], srcbus, ftm0, pint, svcreq }
+    { i_channel[0], srcbus, ftm0, pint, svcreq, phasemeter },
+    { i_channel[1], srcbus, ftm0, pint, svcreq, phasemeter },
+    { i_channel[2], srcbus, ftm0, pint, svcreq, phasemeter },
+    { i_channel[3], srcbus, ftm0, pint, svcreq, phasemeter }
 };
-static Clkmgr clkmgr{pint, srcbus, 4};
+static Clkmgr clkmgr{pint, srcbus, 4, ftm0, 0, phasemeter};
 // The WKT runs from the low power oscillator (CLKSEL = 1), nominally 10 kHz
 // but with a wide tolerance; about one measurement per second is enough.
 static ConsoleOutput consoleOut{ usart1, usart0, i_SWM0, chan };   // microphone console output to the host
 static RemoteControl remote{ ftm1, usart0, consoleOut };   // Mode 2 remote control via FTM1 / MODx
 static PhantomMonitor phantom{ i_ADC0, wkt, 10000, svcreq, remote };
-static BoardControl boardctl{ chan, svcreq, phantom, remote };
+static BoardControl boardctl{ chan, svcreq, phantom, remote, phasemeter };
 
 // Operational parameters for target mode I2C0: addresses 0x70..0x77; those
 // without a callback (0x77 reserved) are NACKed.

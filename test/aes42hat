@@ -31,6 +31,8 @@ REG_MODE = 0x10         # one per channel
 REG_CSMASK = 0x14       # one per channel
 REG_UMASK = 0x18        # one per channel
 REG_VPHANTOM = 0x20    # one per channel, 0.1 V units
+REG_PHASE = 0x30        # 4 bytes per channel, signed, 1/65536 frame
+REG_FREQ = 0x40         # 2 bytes per channel, signed, 0.01 ppm
 REG_VERSION = 0x7F
 
 CHANNELS = "ABCD"
@@ -545,6 +547,31 @@ def cmd_voltage(hat, args):
             print(f"{c}: {x:.1f} V")
 
 
+def cmd_phase(hat, args):
+    chans = parse_channels(args.channel)
+    raw = hat.board_read(REG_PHASE, 24)     # one transfer: latched together
+
+    def signed(i, n):
+        v = int.from_bytes(raw[i:i + n], "little")
+        top = 1 << (8 * n - 1)
+        return None if v == top else v - 2 * top if v & top else v
+
+    obj = {}
+    for ch in chans:
+        ph, fr = signed(4 * ch, 4), signed(16 + 2 * ch, 2)
+        obj[CHANNELS[ch]] = {
+            "phase": None if ph is None else ph / 65536,
+            "ppm": None if fr is None else fr / 100,
+        }
+    if args.json:
+        print(json.dumps(obj))
+        return
+    for c, x in obj.items():
+        ph = "invalid" if x["phase"] is None else f"{x['phase']:+11.5f} frames"
+        fr = "invalid" if x["ppm"] is None else f"{x['ppm']:+8.2f} ppm"
+        print(f"{c}: {ph}  {fr}")
+
+
 def cmd_remote(hat, args):
     """Write the remote command buffer of a channel (32 slots of command byte
     and data byte; unused slots 0xFF 0xFF), or show it."""
@@ -603,6 +630,13 @@ def main(argv=None):
                        description="With a single channel, prints the bare value in volts.")
     s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
     s.set_defaults(func=cmd_voltage)
+
+    s = sub.add_parser("phase", help="phase and frequency deviation of the received signals",
+                       description="Phase of the received block start relative to the transmit "
+                       "block start (BLS) in frames, and frequency deviation in ppm, both "
+                       "measured over 64 transmit blocks.")
+    s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
+    s.set_defaults(func=cmd_phase)
 
     s = sub.add_parser("remote", help="write or show the remote command buffer of a channel",
                        description="Writes pairs of command byte and data byte (AES42 annex A) into the "
