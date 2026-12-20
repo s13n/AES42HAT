@@ -165,6 +165,13 @@ void *__dso_handle = nullptr;
 
 extern "C" {
 
+/** Registration of the destructors of static objects. They never run (main()
+ * doesn't return), so nothing is registered; newlib's version would take a
+ * table of 400 bytes of RAM. */
+int __aeabi_atexit(void *, void (*)(void *), void *) {
+    return 0;
+}
+
 void _exit(int status) {
     while(1);   // _exit doesn't return
 }
