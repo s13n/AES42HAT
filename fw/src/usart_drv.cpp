@@ -7,6 +7,7 @@
 module;
 #include <cstdint>
 #include <span>
+#include "hwreg.hpp"
 module usart_drv;
 import lpc8.USART;
 
@@ -21,7 +22,20 @@ size_t lpc865::Usart::send(void const *buf, size_t size) {
     return res;
 }
 
+void lpc865::Usart::setReceiver(Receiver *rcv, Exception ex) {
+    auto &hw = *in_.registers;
+    rcv_ = rcv;
+    insert(ex);
+    hw.INTENSET = INTENSET{ .RXRDYEN = 1 };
+}
+
 void lpc865::Usart::isr() {
+    auto &hw = *in_.registers;
+    while (hw.STAT.get().RXRDY) {
+        uint8_t c = uint8_t(hw.RXDAT.get().RXDAT);
+        if (rcv_)
+            rcv_->received(c);
+    }
 }
 
 lpc865::Usart::Usart(Intgr const &in)
