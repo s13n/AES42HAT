@@ -47,7 +47,9 @@ FEATURES_3 = ["EQ curve", "balance/width", "MS-XY", "peak limiter", "signal gain
 FEATURES_4 = ["mode 2 sync", "dither/noise shaping", None, None, "test signal", "ADC calibrate",
               "reset", "mute"]               # byte 4, bits 3..2 are the lights (table D.10)
 FEATURES_5 = ["polarity", "comp./limiter", "stereo", "peak limiter threshold", None,
-              "config status 3 feedback", None, "fast DPP remote data"]  # byte 5 (table D.11)
+              "config status 3 feedback", "console mode (Schoeps)", "fast DPP remote data"]
+# byte 5 (table D.11); bit 6 is reserved in AES42, Schoeps uses it to indicate
+# console mode support
 
 
 def page_of(block):
@@ -106,8 +108,8 @@ def decode_page0(b):
     if lights:
         feats.append({1: "light 2", 2: "light 1", 3: "lights 1 and 2"}[lights])
     d["remote_features"] = feats
-    if b[5] & 0x50:
-        d["features_reserved"] = b[5] & 0x50
+    if b[5] & 0x10:
+        d["features_reserved"] = b[5] & 0x10
     d["wireless"] = {"low_battery": bool(b[6] & 0x80), "link_loss": bool(b[6] & 0x40),
                      "squelch": bool(b[6] & 0x20), "battery_type": BATTERY_TYPE[b[7] >> 6],
                      "battery_charge": (f"{100 - 10 * ((b[7] >> 2) & 0x0F)} %"
