@@ -186,7 +186,9 @@ static Channel::Integration const i_channel[] = {
     { .in={ .addr = 3, .cpm = 0, .src_present=1 }, .irq=3, .tch=5, .rch=0, .init=srcInitData }
 };
 
-alignas(512) static std::array<Dma::Descriptor, i_DMA0.max_channel+1> dma_descs;
+// The DMA descriptor table must be aligned to 512 bytes. Its own section, placed
+// at the start of RAM by the linker script, avoids padding the rest of .bss.
+alignas(512) [[gnu::section(".bss.dma_descs")]] static std::array<Dma::Descriptor, i_DMA0.max_channel+1> dma_descs;
 
 static lpc865::Dma::Parameters const p_dma = {
     .descs = dma_descs.data()

@@ -768,6 +768,11 @@ load is low, and `-O3` made the code 45 % larger (35.2 KB against 24.3 KB).
 After changing compiler flags, a configuration needs a clean build: the
 precompiled header units no longer match ("CRC mismatch").
 
+The DMA descriptor table must be aligned to 512 bytes. It has its own section,
+`.bss.dma_descs`, which the linker script places first in RAM, so the
+alignment costs no padding in the rest of `.bss`. RAM use (2026-12-20): 5.1 KB
+of static data, which leaves 2.9 KB for the stack.
+
 ### Debug
 
 Two signals are required for SWD debugging, using pins `PIO0_2` and `PIO0_3`.

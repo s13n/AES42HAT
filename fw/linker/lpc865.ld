@@ -73,6 +73,8 @@ SECTIONS {
     } > RAM
 
     .bss : {
+        /* First, as RAM starts 512-byte aligned: the DMA descriptor table */
+        KEEP(*(.bss.dma_descs))
         *(.bss*)
         *(COMMON)
     } > RAM
