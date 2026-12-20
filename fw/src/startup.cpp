@@ -149,8 +149,8 @@ inline int sysinit() {
     swm0.PINASSIGN2.set(0xFFFFFFFF);        // USART1/2
     swm0.PINASSIGN3.set(0x0DFFFFFF);        // USART2 SPI0
     swm0.PINASSIGN4.set(0x041C1200);        // SPI0
-    swm0.PINASSIGN5.set(0xFFFF2122);        // SPI0/1
-    swm0.PINASSIGN6.set(0x0BFFFFFF);        // SPI1 I2C0
+    swm0.PINASSIGN5.set(0xFF1E2122);        // SPI0/1: SPI1_SCK = BCK (PIO0_30)
+    swm0.PINASSIGN6.set(0x0B2A11FF);        // SPI1: SSEL0 = BLS (PIO0_17), SSEL1 = PIO1_10 (internal), MISO set by WordClock
     swm0.PINASSIGN7.set(0xFFFFFF0A);        // I2C0 I3C0
     swm0.PINASSIGN8.set(0xFFFF09FF);        // ACMP0 CLKOUT (on TP9) GPIO_INT_BMAT 
     swm0.FTM_PINASSIGN0.set(0x507FD431);    // FTM0/1

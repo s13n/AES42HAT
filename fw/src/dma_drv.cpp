@@ -98,6 +98,18 @@ bool lpc865::Dma::start(Mem mem, void *buf, size_t size) {
     return true;
 }
 
+void lpc865::Dma::stop(unsigned chan) {
+    if (chan > in_.max_channel)
+        return;
+    auto &hw = *in_.registers;
+    uint32_t mask = 1u << chan;
+    hw.ENABLECLR0 = mask;
+    while (hw.BUSY0.val() & mask)
+        ;
+    hw.ABORT0 = mask;
+    hw.INTENCLR0 = mask;
+}
+
 lpc865::Dma::~Dma() {
     auto &hw = *in_.registers;
     hw.CTRL.set(0);     // disable

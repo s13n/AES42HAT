@@ -17,6 +17,7 @@ import phantom;
 import remote;
 import phase;
 import pll;
+import wclk;
 
 /** AES42HAT specific register set for the host.
  *
@@ -28,6 +29,10 @@ import pll;
  * Register map (see the firmware Readme, "Address 0x74 (Board control)"):
  * 0x00..0x3F global registers:
  * - 0x01 Firmware version.
+ * - 0x02 Transmit rate: bits 1..0 rate factor, 0 = WCLK off, 1 = single
+ *   (32/44.1/48 kHz), 2 = double, 3 = quad rate; WCLK runs at the single
+ *   rate. Takes effect at the end of the transfer (see WordClock). Bit 7
+ *   (read-only): WCLK running.
  * - 0x04..0x0B Service request mask, one byte per status byte (see
  *   ServiceRequest).
  * - 0x0C Console target: channel 0..3 that receives the console data from
@@ -67,6 +72,7 @@ public:
     /** Global registers. */
     enum Reg : uint8_t {
         VERSION = 0x01,
+        RATE = 0x02,        //!< Transmit rate factor, bits 1..0
         SRMASK = 0x04,      //!< 8 bytes, one per service request status byte
         CONSOLE = 0x0C,     //!< Console target channel (0..3), other values: none
         PLLINT = 0x10,      //!< PLL interval in bit periods
@@ -106,7 +112,7 @@ public:
     uint8_t getTxByte() override;
     void putRxByte(uint8_t) override;
 
-    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll);
+    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll, WordClock &wclk);
 
 private:
     uint8_t read(uint8_t reg);
@@ -124,6 +130,8 @@ private:
     int32_t phase_[channels];   //!< Phases latched at the start of a read transfer
     int16_t freq_[channels];    //!< Frequency deviations, likewise
     static constexpr unsigned pllParSize = 12;
+    uint8_t rate_;              //!< Transmit rate register
+    bool rateDirty_;            //!< Rate written in this transfer
     uint8_t pllInterval_;       //!< PLL interval register
     bool pllIntDirty_;          //!< PLL interval written in this transfer
     uint8_t pllPar_[channels][pllParSize];  //!< PLL parameter registers per channel
@@ -136,6 +144,7 @@ private:
     RemoteControl &remote_;
     PhaseMeter &phaseMeter_;
     Pll &pll_;
+    WordClock &wclk_;
 };
 
 //!@}

@@ -25,6 +25,7 @@ import remote;
 import phase;
 import pll;
 import console;
+import wclk;
 import lpc8.LPC865;
 import lpc8.LPC86x;
 
@@ -214,7 +215,7 @@ void setServiceRequest(bool on);
 
 static ServiceRequest svcreq{ setServiceRequest };  // REQ/ISP line and service request status
 static SrcBus srcbus{ i_SPI0, dma };        // SRC4392 control communication via SPI0
-static Spi spi1{ i_SPI1, nvicException(Connection::SPI1_SPI), nullptr };    // Wordclock generation
+static WordClock wclk{ i_SPI1, nvicException(Connection::SPI1_SPI), dma, i_SWM0, i_GPIO, i_IOCON };  // WCLK output via SPI1
 static PhaseMeter phasemeter;               // Phase and frequency of the receivers
 static Channel chan[4] = {
     { i_channel[0], srcbus, ftm0, pint, svcreq, phasemeter },
@@ -229,7 +230,7 @@ static ConsoleOutput consoleOut{ usart1, usart0, i_SWM0, chan };   // microphone
 static RemoteControl remote{ ftm1, usart0, consoleOut };   // Mode 2 remote control via FTM1 / MODx
 static Pll pll{ phasemeter, remote };    // Mode 2 synchronization (direct command 3)
 static PhantomMonitor phantom{ i_ADC0, wkt, 10000, svcreq, remote };
-static BoardControl boardctl{ chan, svcreq, phantom, remote, phasemeter, pll };
+static BoardControl boardctl{ chan, svcreq, phantom, remote, phasemeter, pll, wclk };
 
 // Operational parameters for target mode I2C0: addresses 0x70..0x77; those
 // without a callback (0x77 reserved) are NACKed.

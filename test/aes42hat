@@ -26,6 +26,8 @@ ADDR_REMOTE = 0x76      # remote command buffers, 64 bytes per channel
 
 # Board control registers, global
 REG_VERSION = 0x01
+REG_RATE = 0x02         # transmit rate factor (bits 1..0), bit 7 WCLK running
+RATES = {0: "off", 1: "single", 2: "double", 3: "quad"}
 REG_SRMASK = 0x04       # 8 bytes
 REG_CONSOLE = 0x0C      # console target channel, 0xFF = none
 REG_PLLINT = 0x10       # PLL interval in bit periods (all channels)
@@ -747,6 +749,23 @@ def cmd_console(hat, args):
     hat.board_write(REG_CONSOLE, 0xFF if args.channel.lower() == "off" else parse_channel(args.channel))
 
 
+def cmd_rate(hat, args):
+    if args.factor is not None:
+        f = {"off": 0, "single": 1, "double": 2, "quad": 3}.get(args.factor.lower())
+        if f is None:
+            f = parse_int(args.factor)
+        if not 0 <= f <= 3:
+            raise Error("rate factor must be 0..3 (off, single, double, quad)")
+        hat.board_write(REG_RATE, f)
+        if not args.verbose:
+            return
+        time.sleep(0.02)        # start-up waits for a BLS pulse (one block)
+    v = hat.board_read(REG_RATE)[0]
+    f = v & 0x03
+    obj = {"factor": f, "rate": RATES[f], "running": bool(v & 0x80)}
+    emit(args, obj, [f"{f} ({RATES[f]}), WCLK {'running' if v & 0x80 else 'off' if f == 0 else 'not running'}"])
+
+
 def cmd_version(hat, args):
     v = hat.board_read(REG_VERSION)[0]
     emit(args, {"version": v}, [str(v)])
@@ -789,6 +808,13 @@ def main(argv=None):
                        "The PLL runs on channels with sync=on in their mode.")
     s.add_argument("items", nargs="*", help="[CH] NAME=VALUE ...")
     s.set_defaults(func=cmd_pll)
+
+    s = sub.add_parser("rate", help="show or set the transmit rate factor (WCLK at the base rate)",
+                       description="FACTOR: 0/off (WCLK off), 1/single (32/44.1/48 kHz), "
+                       "2/double, 3/quad. WCLK runs at the base rate, aligned to the transmitted "
+                       "blocks; it starts with the next BLS pulse.")
+    s.add_argument("factor", nargs="?")
+    s.set_defaults(func=cmd_rate)
 
     s = sub.add_parser("sync", help="show the mode 2 PLL state: word sent, comparator output, phase",
                        description="Comparator output in periods of the base rate wordclock. With "

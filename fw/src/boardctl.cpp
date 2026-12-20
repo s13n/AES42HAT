@@ -25,6 +25,10 @@ bool BoardControl::select(uint8_t tgt) {
 }
 
 void BoardControl::deselect() {
+    if (rateDirty_) {
+        rateDirty_ = false;
+        wclk_.setRate(rate_);
+    }
     if (pllIntDirty_) {
         pllIntDirty_ = false;
         pll_.setInterval(pllInterval_);
@@ -89,6 +93,8 @@ uint8_t BoardControl::read(uint8_t reg) {
     switch (reg) {
     case VERSION:
         return firmwareVersion;
+    case RATE:
+        return rate_ | (wclk_.running() ? 0x80 : 0);
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
         return sr_.mask(reg - SRMASK);
     case CONSOLE:
@@ -141,6 +147,10 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
     case CONSOLE:
         remote_.setConsole(val < channels ? int(val) : RemoteControl::noConsole);
         break;
+    case RATE:
+        rate_ = val & 0x03;
+        rateDirty_ = true;
+        break;
     case PLLINT:
         pllInterval_ = val;
         pllIntDirty_ = true;
@@ -190,7 +200,7 @@ void BoardControl::storePllParams(unsigned ch) {
     put16(10, uint16_t(p.offset));
 }
 
-BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll)
+BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll, WordClock &wclk)
     : addr_{0}
     , expectReg_{false}
     , mode_{}
@@ -199,6 +209,8 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , uMask_{}
     , phase_{}
     , freq_{}
+    , rate_{0}
+    , rateDirty_{false}
     , pllInterval_{0}
     , pllIntDirty_{false}
     , pllPar_{}
@@ -211,6 +223,7 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , remote_{remote}
     , phaseMeter_{phase}
     , pll_{pll}
+    , wclk_{wclk}
 {
     pllInterval_ = pll_.interval();
     for (unsigned ch = 0; ch < channels; ++ch)

@@ -20,6 +20,7 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 | Command | Function |
 |---------|----------|
 | `version` | Firmware version |
+| `rate [FACTOR]` | Show or set the transmit rate factor: `0`/`off` (WCLK off), `1`/`single`, `2`/`double`, `3`/`quad`; WCLK runs at the base rate |
 | `voltage [CH]` | Phantom voltages in V (bare value for a single channel); clears the phantom fault bit of the channels read |
 | `phase [CH]` | Phase of the received block start relative to the transmitted blocks (calibrated) in frames, and frequency deviation in ppm, measured over 64 transmit blocks (or the PLL interval); `invalid` without a signal |
 | `pll [CH] [NAME=VALUE...]` | Show or set the mode 2 PLL parameters of the channels (default all): `kp`, `ki`, `kd`, `dmax`, `offset` (periods), `structure=series\|parallel`, `bits=13\|8`; `interval` (bit periods) is common to all channels |

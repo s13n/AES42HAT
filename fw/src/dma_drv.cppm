@@ -87,6 +87,9 @@ public:
      */
     bool startChain(unsigned chan, Descriptor const &first, bool irq);
 
+    /** Stop the channel: disable it and abort a transfer in progress. */
+    void stop(unsigned chan);
+
     /** Start a peripheral transfer on the given channel.
      * The transfer details are given in the descriptor chain pointed to by parameter desc.
      * The transfer starts immediately, controlled by the selected handshaking method.

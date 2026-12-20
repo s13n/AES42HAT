@@ -988,28 +988,51 @@ requires the Main PLL to be employed. It is not easy to control the phase of the
 signal with this method, however.
 
 Better flexibility, including control of the phase, is achievable by employing
-SPI1. It works like this:
+SPI1, and this is what the firmware does (module `wclk`, class `WordClock`):
 
-- Operate SPI1 in slave mode, with the clock coming from `BCK` on pin `PIO0_30`.
-- Keep the slave selected continuously, so that a steady data stream results.
-- Use the MISO1 output as the `WCLK` signal on `PIO0_29`.
-- Use a DMA channel to read cyclically from a pattern buffer in memory.
+- SPI1 runs in slave mode (mode 0), clocked by `BCK` on `PIO0_30`. `BCK` runs
+  at 64 times the transmit frame rate, so one WCLK period has 64, 128 or 256
+  bits at single, double and quad rate.
+- MISO1 is the `WCLK` signal on `PIO0_29`. A DMA channel (9, SPI1_TX) feeds a
+  pattern of 4, 8 or 16 16-bit words cyclically, with a descriptor linked to
+  itself. TXCTL sets 16-bit frames and RXIGNORE.
+- The pattern defines the shape, so the phase and even the duty cycle could
+  be changed by the firmware with a resolution of one `BCK` period. At
+  present it is a square wave whose rising edge is at the DIT block start.
 
-This permits the SPI1 to output a freely definable serial pattern to be used as
-the `WCLK` signal. The firmware controls its shape, including its phase, by
-setting the content of the circular buffer, with a resolution defined by the bit
-clock.
+The phase comes from the start-up. In slave mode, SPI1 only shifts while an
+SSEL input that is assigned to a pin is asserted:
 
-To measure the phase of the signal, it is possible to employ the help of FTM0
-and FTM1 in the following way:
+- SSEL0 is `BLS` (`PIO0_17`, active high), so shifting starts exactly with a
+  rising `BLS` edge.
+- SSEL1 keeps SPI1 selected from then on. It is assigned to `PIO1_10`, a pin
+  of the die that is only bonded out in the 64-pin package. Its level is set
+  with the IOCON pull resistor (pull-down: deasserted, pull-up: asserted). The
+  GPIO output driver doesn't work for this: once the switch matrix assigns the
+  SSEL function to the pin, the SPI owns its output enable, which is off in
+  slave mode. The pull-up works although IOCON documents the register as
+  reserved for the HVQFN48 package (reset value 0xA0, no pull).
+- Sequence: wait for the end of a `BLS` pulse (SSD interrupt), so that the next
+  rising edge is about one block away; then restart SPI1 with the DMA running
+  and MISO assigned to the pin, and wait for the rising `BLS` edge (SSA
+  interrupt); then assert SSEL1 while the `BLS` pulse (one frame) lasts. If
+  `BLS` has dropped already, the start is repeated. While WCLK is off, MISO is
+  unassigned and `PIO0_29` is a GPIO output driving low.
 
-- Clock FTM1 from the `WCLK` signal via `PIO0_29`.
-- Program a PWM on `PIO0_16` using FTM1 channel 1.
-- Measure it using FTM0 channel 1, taking advantage of the shared pin `PIO0_16`.
+As the DIT block starts 1.5 frames (96 `BCK` periods) after the rising `BLS`
+edge (see "Phase detection"), the rising WCLK edge is put there; at single
+rate WCLK is LRCK inverted, its rising edge being the start of the left frame.
 
-This can be done once during startup, as the phase would be stable as a result
-of setting up the dividers correctly. The timer ressources can be used for their
-normal functions thereafter.
+The host sets the rate factor in board control 0x02 (0 switches WCLK off);
+the controller doesn't monitor the clocks.
+
+Measured with the 7D20 at 48 kHz: WCLK falls 21.5 ns after the rising `BLS`
+edge and rises half a frame plus 24 ns later, 50 % duty cycle, with about
+10 ns rms jitter (SPI1 synchronizes `BCK` to its 60 MHz clock from the FRO;
+the 7D20's 25 ns samples contribute as well). 20 restarts all gave the same
+edge (spread 26 ns, i.e. no ambiguity of one `BCK` period). The patterns for
+factors 2 and 3 were checked at 48 kHz `BCK` (WCLK then at 24 and 12 kHz);
+whether SPI1 handles `BCK` at 12.288 MHz (quad rate) is still to be tested.
 
 ## I2C register maps
 
@@ -1040,6 +1063,7 @@ written in one transfer.
 |------|----------------------|
 | 0x00 | Reset, Initialization (not yet assigned) |
 | 0x01 | Firmware version (read-only) |
+| 0x02 | Transmit rate: bits 1..0 rate factor, 0 = WCLK off (reset value), 1 = single (32/44.1/48 kHz), 2 = double, 3 = quad rate; takes effect at the end of the transfer and restarts WCLK at the next `BLS` pulse, see "WCLK generation". Bit 7 (read-only): WCLK running |
 | 0x04..0x0B | Service request mask, one byte per service request status byte (see 0x75); reset value 0x01 in byte 0, else 0 |
 | 0x0C | Console target: channel 0..3 that receives console data from the host UART; other values: none (reset value 0xFF) |
 | 0x10 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), common to all channels, see "Mode 2 PLL"; takes effect at the end of the transfer |
