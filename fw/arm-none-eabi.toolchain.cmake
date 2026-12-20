@@ -16,7 +16,15 @@ endif()
 set(CMAKE_C_COMPILER ${_tc_prefix}arm-none-eabi-gcc)
 set(CMAKE_CXX_COMPILER ${_tc_prefix}arm-none-eabi-g++)
 
-set(CMAKE_C_FLAGS "-mcpu=cortex-m0plus -mthumb -O2 -ffreestanding -fno-unwind-tables")
-set(CMAKE_CXX_FLAGS "-mcpu=cortex-m0plus -mthumb -O2 -ffreestanding -fno-exceptions -fno-unwind-tables -fno-rtti")
+# Optimized for size in all configurations; CPU load is low. The configuration
+# specific flags must not override -Os (CMake's default for Release is -O3).
+set(CMAKE_C_FLAGS "-mcpu=cortex-m0plus -mthumb -Os -ffreestanding -fno-unwind-tables")
+set(CMAKE_CXX_FLAGS "-mcpu=cortex-m0plus -mthumb -Os -ffreestanding -fno-exceptions -fno-unwind-tables -fno-rtti")
+foreach(lang C CXX)
+    set(CMAKE_${lang}_FLAGS_DEBUG_INIT "-g")
+    set(CMAKE_${lang}_FLAGS_RELEASE_INIT "-DNDEBUG")
+    set(CMAKE_${lang}_FLAGS_RELWITHDEBINFO_INIT "-g -DNDEBUG")
+    set(CMAKE_${lang}_FLAGS_MINSIZEREL_INIT "-DNDEBUG")
+endforeach()
 
 set(CMAKE_EXE_LINKER_FLAGS "-nostartfiles -Wl,--gc-sections -Wl,--no-warn-rwx-segments")

@@ -760,6 +760,14 @@ status. Note that it is the host processor that has control over the clock
 synthesizer chip, so the controller works with whatever is being presented to
 it.
 
+### Build
+
+All configurations are optimized for size (`-Os`, set in
+`arm-none-eabi.toolchain.cmake`); Debug adds `-g`, Release `-DNDEBUG`. The CPU
+load is low, and `-O3` made the code 45 % larger (35.2 KB against 24.3 KB).
+After changing compiler flags, a configuration needs a clean build: the
+precompiled header units no longer match ("CRC mismatch").
+
 ### Debug
 
 Two signals are required for SWD debugging, using pins `PIO0_2` and `PIO0_3`.
