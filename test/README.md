@@ -27,7 +27,7 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 | `mode CH [FIELD[=VALUE]...]` | Show or set the channel mode |
 | `cdmask CH [--cs MASK] [--u MASK]` | Show or set the change detection masks |
 | `cs CH [--tx] [-l\|-r] [--raw] [-w BYTE... [-o OFFSET]]` | Read channel status (decoded, or hex with `--raw`), or write transmit channel status |
-| `u CH [--tx] [-l\|-r] [-w BYTE... [-o OFFSET]]` | Read user data (hex), or write transmit user data |
+| `u CH [-t SEC] [--once] [-p PAGE] [--raw] [--tx] [-l\|-r] [-w BYTE... [-o OFFSET]]` | Read the AES42 status pages from the user data (decoded, or hex with `--raw`), or write transmit user data |
 | `reg CH REG [VALUE...] [-n COUNT] [-p PAGE]` | Read or write SRC4392 registers (passthrough) |
 
 Service request items (`ack`, `mask`): `all`, `restarted`, a channel (all its
@@ -52,6 +52,20 @@ for the professional format, including a check of the CRCC in byte 23. Identical
 subchannels are shown once. For transmit data, the CRCC is computed by the
 SRC4392 transmitter and isn't checked.
 
+The user data decoding (module `aes42ud.py`) follows AES42-2019, annex D. The
+microphone sends its status in pages: page 0 continuously, pages 1..3 at least
+once per second, interleaved. `u` therefore collects blocks for `-t` seconds
+(default 1.5) and shows the latest block of every page, for page 1 of every
+subpage (byte 21). `--once` decodes only the current block, `-p` selects a
+page. The microphone only changes the subpage of page 1 (and page 0 bytes
+20..22) after the receiver has allowed it with remote command 9 (table A.25),
+so without remote commands only subpage 0 is seen.
+
+Notes on the standard: for the peak limiter bit in page 0 byte 2, table D.8
+says 0 = on, but it refers to table A.7, where 1 = enabled; A.7 is followed.
+The bit order in table D.15 (supported sampling rates) is ambiguous; the value
+column is followed (bit 0 = 44.1 kHz).
+
 ### Examples
 
 ```sh
@@ -64,6 +78,8 @@ aes42hat wait -t 5 && aes42hat cs A          # wait for a change, then read
 aes42hat reg A 0x13 -n 3                     # receiver status registers
 aes42hat cs A                                # decoded channel status
 aes42hat cs A --raw                          # the same as hex
+aes42hat u A                                 # AES42 microphone status pages
+aes42hat u A -p 1 -j                         # identification page as JSON
 ```
 
 In a shell script:

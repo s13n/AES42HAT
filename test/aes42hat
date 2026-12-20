@@ -16,6 +16,7 @@ import sys
 import time
 
 import aes3cs
+import aes42ud
 
 # I2C target addresses
 ADDR_CHANNEL = 0x70     # 0x70..0x73: SRC4392 passthrough of channel A..D
@@ -441,15 +442,18 @@ def cmd_cudata(hat, args, base):
                 buf[2 * (args.offset + i) + sub] = v
         hat.src_write(ch, base, aes3cs.to_src4392(buf), 2)
         return
+    if base == 0x40 and not (args.raw or args.tx):
+        return cmd_userdata(hat, args, ch)
     left, right = read_cudata(hat, ch, base, args.tx)
     sel = [("left", left), ("right", right)]
     if args.left:
         sel = sel[:1]
     if args.right:
         sel = sel[1:]
-    decode = base == 0x00 and not args.raw
+    decode = not args.raw
     if args.json:
-        print(json.dumps({k: aes3cs.decode(v) if decode else list(v) for k, v in sel}))
+        dec = aes3cs.decode if base == 0x00 else aes42ud.decode
+        print(json.dumps({k: dec(v) if decode else list(v) for k, v in sel}))
         return
     if not decode:
         for k, v in sel:
@@ -462,8 +466,46 @@ def cmd_cudata(hat, args, base):
             print(("\n" if n else "") + f"[{k}]")
         elif len(sel) == 1 and not (args.left or args.right):
             print(f"[{k}]")
-        for line in aes3cs.text(aes3cs.decode(v), tx=args.tx):
+        lines = (aes3cs.text(aes3cs.decode(v), tx=args.tx) if base == 0x00
+                 else [f"page {aes42ud.page_of(v)}"] + aes42ud.text(aes42ud.decode(v)))
+        for line in lines:
             print(line)
+
+
+def cmd_userdata(hat, args, ch):
+    """Collect AES42 user data pages (annex D) for a while, then decode them.
+    With --once, only the current block. Uses the left subchannel; AES42
+    requires both to be identical, deviations are reported."""
+    coll = aes42ud.Collector()
+    differ = 0
+    deadline = time.monotonic() + (0 if args.once else args.time)
+    while True:
+        left, right = read_cudata(hat, ch, 0x40, False)
+        if any(left):
+            coll.add(left)
+            differ += left != right
+        if time.monotonic() >= deadline:
+            break
+    keys = [k for k in coll.keys() if args.page is None or k[0] == args.page]
+    if args.json:
+        print(json.dumps({"blocks": coll.count, "subchannels_differ": differ,
+                          "pages": [{"raw": list(coll.blocks[k]), **aes42ud.decode(coll.blocks[k])}
+                                    for k in keys]}))
+        return
+    if not coll.count:
+        print("no user data (all zero; no signal received?)")
+        return 1
+    for n, k in enumerate(keys):
+        p, sub = k
+        title = f"page {p} ({aes42ud.PAGE_NAMES[p]})" + (f", subpage {sub}" if sub is not None else "")
+        print(("\n" if n else "") + f"[{title}]")
+        for line in aes42ud.text(aes42ud.decode(coll.blocks[k])):
+            print(line)
+    missing = [p for p in range(3) if p not in {k[0] for k in coll.keys()}]
+    if args.page is None and missing and not args.once:
+        print(f"\n(pages not received within {args.time:g} s: {', '.join(map(str, missing))})")
+    if differ:
+        print(f"\nwarning: subchannels differed in {differ} of {coll.count} blocks")
 
 
 # --------------------------------------------------------------------------
@@ -551,7 +593,9 @@ def main(argv=None):
     for name, base, what in (("cs", 0x00, "channel status"), ("u", 0x40, "user data")):
         s = sub.add_parser(name, help=f"read {what} (received, or transmit with --tx), or write transmit {what}",
                            description=f"Reads the 24 bytes of {what} per subchannel in one transfer"
-                                       + (" and decodes them per AES3-2 (--raw: hex dump)" if base == 0 else "")
+                                       + (" and decodes them per AES3-2 (--raw: hex dump)" if base == 0 else
+                                          "; collects the AES42 status pages (annex D) for --time seconds and "
+                                          "decodes them (--raw: hex dump of the current block)")
                                        + ". Bytes are AES3 values (bit 0 = first transmitted bit = LSB). "
                                        "With --tx and --write, writes transmit data starting at --offset.")
         s.add_argument("channel", help="A..D")
@@ -562,6 +606,11 @@ def main(argv=None):
         s.add_argument("-w", "--write", nargs="+", metavar="BYTE",
                        help="bytes to write (needs --tx); both subchannels unless -l or -r")
         s.add_argument("--raw", action="store_true", help="hex dump instead of decoded output")
+        if base == 0x40:
+            s.add_argument("-t", "--time", type=float, default=1.5,
+                           help="seconds to collect pages (default 1.5)")
+            s.add_argument("--once", action="store_true", help="decode only the current block")
+            s.add_argument("-p", "--page", type=int, choices=(0, 1, 2, 3), help="show only this page")
         s.add_argument("-o", "--offset", type=int, default=0, help="first byte for --write (0..23)")
         s.set_defaults(func=lambda hat, a, base=base: cmd_cudata(hat, a, base))
 
