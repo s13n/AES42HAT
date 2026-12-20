@@ -62,83 +62,99 @@ void BoardControl::deselect() {
 
 uint8_t BoardControl::getTxByte() {
     uint8_t val = read(addr_);
-    addr_ = (addr_ + 1) & 0x7F;
+    ++addr_;                // 8 bits: wraps from 0xFF to 0x00
     return val;
 }
 
 void BoardControl::putRxByte(uint8_t val) {
     if (expectReg_) {
-        addr_ = val & 0x7F;
+        addr_ = val;
         expectReg_ = false;
         return;
     }
     write(addr_, val);
-    addr_ = (addr_ + 1) & 0x7F;
+    ++addr_;
 }
 
 uint8_t BoardControl::read(uint8_t reg) {
+    if (reg >= CHANNEL)
+        return readChannel((reg - CHANNEL) / channelSize, (reg - CHANNEL) % channelSize);
     switch (reg) {
-    case MODE: case MODE + 1: case MODE + 2: case MODE + 3:
-        return newMode_[reg - MODE];
-    case CSMASK ... CSMASK + channels - 1:
-        return csMask_[reg - CSMASK];
-    case UMASK ... UMASK + channels - 1:
-        return uMask_[reg - UMASK];
-    case VPHANTOM ... VPHANTOM + channels - 1:
-        sr_.clear(ServiceRequest::channel(reg - VPHANTOM), ServiceRequest::PHANTOM_FAULT);
-        return phantom_.voltage(reg - VPHANTOM);
-    case PHASE ... PHASE + 4 * channels - 1:
-        return uint32_t(phase_[(reg - PHASE) / 4]) >> ((reg - PHASE) % 4 * 8);
-    case FREQ ... FREQ + 2 * channels - 1:
-        return uint16_t(freq_[(reg - FREQ) / 2]) >> ((reg - FREQ) % 2 * 8);
-    case PLLPAR ... PLLPAR + pllParSize - 1:
-        return pllPar_[reg - PLLPAR];
-    case PLLCOUNT:
-        return pllCount_;
-    case PLLSTAT ... PLLSTAT + 4 * channels - 1: {
-        auto const &s = pllStat_[(reg - PLLSTAT) / 4];
-        uint32_t v = s.word | uint32_t(uint16_t(s.error)) << 16;
-        return v >> ((reg - PLLSTAT) % 4 * 8);
-    }
+    case VERSION:
+        return firmwareVersion;
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
         return sr_.mask(reg - SRMASK);
     case CONSOLE:
         return remote_.console() == RemoteControl::noConsole ? 0xFF : uint8_t(remote_.console());
-    case VERSION:
-        return firmwareVersion;
+    case PLLPAR ... PLLPAR + pllParSize - 1:
+        return pllPar_[reg - PLLPAR];
+    default:
+        return 0;
+    }
+}
+
+uint8_t BoardControl::readChannel(unsigned ch, unsigned off) {
+    switch (off) {
+    case MODE:
+        return newMode_[ch];
+    case CSMASK:
+        return csMask_[ch];
+    case UMASK:
+        return uMask_[ch];
+    case VPHANTOM:
+        sr_.clear(ServiceRequest::channel(ch), ServiceRequest::PHANTOM_FAULT);
+        return phantom_.voltage(ch);
+    case PHASE ... PHASE + 3:
+        return uint32_t(phase_[ch]) >> ((off - PHASE) * 8);
+    case FREQ ... FREQ + 1:
+        return uint16_t(freq_[ch]) >> ((off - FREQ) * 8);
+    case PLLCOUNT:
+        return pllCount_;
+    case PLLSTAT ... PLLSTAT + 3: {
+        auto const &s = pllStat_[ch];
+        uint32_t v = s.word | uint32_t(uint16_t(s.error)) << 16;
+        return v >> ((off - PLLSTAT) * 8);
+    }
     default:
         return 0;
     }
 }
 
 void BoardControl::write(uint8_t reg, uint8_t val) {
+    if (reg >= CHANNEL) {
+        writeChannel((reg - CHANNEL) / channelSize, (reg - CHANNEL) % channelSize, val);
+        return;
+    }
     switch (reg) {
-    case MODE: case MODE + 1: case MODE + 2: case MODE + 3:
-        newMode_[reg - MODE] = val & MODEMASK;
+    case SRMASK ... SRMASK + ServiceRequest::size - 1:
+        sr_.setMask(reg - SRMASK, val);
+        break;
+    case CONSOLE:
+        remote_.setConsole(val < channels ? int(val) : RemoteControl::noConsole);
         break;
     case PLLPAR ... PLLPAR + pllParSize - 1:
         pllPar_[reg - PLLPAR] = val;
         pllDirty_ = true;
         break;
-    case CONSOLE:
-        remote_.setConsole(val < channels ? int(val) : RemoteControl::noConsole);
+    default:
         break;
-    case CSMASK ... CSMASK + channels - 1: {
-        unsigned ch = reg - CSMASK;
+    }
+}
+
+void BoardControl::writeChannel(unsigned ch, unsigned off, uint8_t val) {
+    switch (off) {
+    case MODE:
+        newMode_[ch] = val & MODEMASK;
+        break;
+    case CSMASK:
         csMask_[ch] = val & 0x77;
         if (ch < chans_.size())
             chans_[ch].setChangeMask(csMask_[ch], uMask_[ch]);
         break;
-    }
-    case UMASK ... UMASK + channels - 1: {
-        unsigned ch = reg - UMASK;
+    case UMASK:
         uMask_[ch] = val & 0x77;
         if (ch < chans_.size())
             chans_[ch].setChangeMask(csMask_[ch], uMask_[ch]);
-        break;
-    }
-    case SRMASK ... SRMASK + ServiceRequest::size - 1:
-        sr_.setMask(reg - SRMASK, val);
         break;
     default:
         break;

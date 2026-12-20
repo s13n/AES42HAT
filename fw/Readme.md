@@ -224,7 +224,7 @@ ADC through a divider of 48.7 kΩ and 12 kΩ (PVA..PVD), i.e. 12 V become
 The wake-up timer, clocked from the low power oscillator, triggers a
 measurement about once per second (measured: every 1.06 s); a handler in
 thread context converts all four channels in one software triggered sequence.
-The results are available in board control registers 0x20..0x23 as 8-bit values
+The results are available in board control registers (channel block offset 0x03) as 8-bit values
 in units of 0.1 V. Their accuracy depends on VDDA and the resistor tolerances,
 which is good enough to detect faults (measured: 10.0..10.1 V on all channels
 with phantom power on).
@@ -387,7 +387,7 @@ counter wraps after 8.7 ms, longer than a block at 32 kHz. The BLS pin interrupt
 - At the end of the window the sums go to the thread, which converts the phase
   to units of 1/65536 frame (± 96 frames; finer than the 13-bit control word,
   whose LSB is 1/4096 frame) and the deviation to units of 0.01 ppm. Board
-  control registers 0x30..0x47 hold the results, invalid for a channel with
+  control registers (channel block offsets 0x04..0x09) hold the results, invalid for a channel with
   fewer than 4 blocks in the window.
 
 Measured with a CMD 42 in mode 1 (free running) on channel A, windows of 64
@@ -440,7 +440,7 @@ interpolated) on AESOUT of channel A, which outputs the received signal
 Module `pll`, class `Pll`: phase frequency comparator and loop controller of
 AES42 annex C, per channel, enabled by SYNC in the channel mode (with phantom
 power and REMOTE = 0). The parameters are common to all channels and set in
-board control 0x50..0x5B; the defaults follow AES42 C.2.3 and figure C.2.
+board control 0x10..0x1B; the defaults follow AES42 C.2.3 and figure C.2.
 
 Timing: every `interval` bit periods (default 72 T = 96 ms, i.e. every third
 remote control frame, as AES42 recommends), RemoteControl calls the PLL, which
@@ -464,7 +464,7 @@ Phase frequency comparator (zero degree, i.e. a phase frequency detector):
 - It is linear within ± 1 period. Beyond, like a tri-state phase frequency
   detector, it stays on the same side, at the phase modulo one period; while
   the frequencies differ it averages to about ± 1/2 period.
-- The target phase (0x5A) is subtracted first. The measured phase is already
+- The target phase (0x1A) is subtracted first. The measured phase is already
   calibrated (see "Phase detection"), so the default 0 aligns the received
   frames with the transmitted ones; the target phase is for deliberate offsets.
 
@@ -712,7 +712,7 @@ alternative on the host side would be the device tree property
 #### Who controls the SRC4392
 
 A passthrough flag in the mode register of each channel (board control 0x74,
-registers 0x10..0x13) decides whether the control registers (page 0) of the
+channel block offset 0x00) decides whether the control registers (page 0) of the
 channel's SRC4392 are under control of the host or of the controller:
 
 - **Controller** (default): host writes to page 0 are ignored. The controller
@@ -1023,33 +1023,52 @@ Board control functions are serviced by the control processor, independently of
 the SRC4392 chips. The host processor will normally only need to access this,
 and leave SRC4392 handling to the control processor.
 
-The first byte of a write transfer is the register address (the MSB is
-ignored). The address always increments after each data byte, and wraps from
-0x7F to 0x00. Unassigned registers read as 0, writes to them are ignored. The
-register set is developed incrementally.
+The register space has 256 addresses. The first byte of a write transfer is
+the register address. The address always increments after each data byte, in
+reads and writes, and wraps from 0xFF to 0x00. Unassigned registers read as 0,
+writes to them are ignored. The register set is developed incrementally.
 
-| Addr | Register description  |
-|------| --------------------- |
+The first 64 addresses hold the global functions, followed by a block of 48
+addresses per channel, so that all registers of a channel can be read or
+written in one transfer.
+
+| Addr | Register description |
+|------|----------------------|
 | 0x00 | Reset, Initialization (not yet assigned) |
+| 0x01 | Firmware version (read-only) |
 | 0x04..0x0B | Service request mask, one byte per service request status byte (see 0x75); reset value 0x01 in byte 0, else 0 |
 | 0x0C | Console target: channel 0..3 that receives console data from the host UART; other values: none (reset value 0xFF) |
-| 0x10..0x13 | Mode of channel A..D, see below; takes effect at the end of the transfer |
-| 0x14..0x17 | Channel status change detection mask of channel A..D, see below |
-| 0x18..0x1B | User data change detection mask of channel A..D, see below |
-| 0x20..0x23 | Phantom voltage of channel A..D, in units of 0.1 V (read-only), see "Other functions"; reading clears PHANTOM_FAULT of the channel |
-| 0x30..0x3F | Phase of channel A..D relative to the transmitted blocks (calibrated), 4 bytes each, signed, little endian, in units of 1/65536 frame (read-only), see "Phase detection"; 0x80000000: invalid |
-| 0x40..0x47 | Frequency deviation of channel A..D, 2 bytes each, signed, little endian, in units of 0.01 ppm (read-only); 0x8000: invalid |
-| 0x50 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), see "Mode 2 PLL" |
-| 0x51 | PLL control: bit 0 parallel instead of series controller structure, bit 1 send 8-bit words (default 0) |
-| 0x52..0x53 | PLL Kp, unsigned Q8.8, little endian (default 1.0) |
-| 0x54..0x55 | PLL Ki in 1/s, unsigned Q8.8 (default 1.0) |
-| 0x56..0x57 | PLL Kd in s, unsigned Q8.8 (default 1.0) |
-| 0x58 | PLL Dmax, maximum differential gain, 1..255 (default 8) |
-| 0x5A..0x5B | PLL target phase, signed, in units of 1/65536 period (default 0) |
-| 0x5F | PLL update count, modulo 256 (read-only) |
-| 0x60..0x6F | PLL status of channel A..D, 4 bytes each (read-only): word sent (13 bits), comparator output (signed, 1/4096 period), little endian |
-| .... | ....                  |
-| 0x7F | Firmware Version      |
+| 0x10 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), see "Mode 2 PLL" |
+| 0x11 | PLL control: bit 0 parallel instead of series controller structure, bit 1 send 8-bit words (default 0) |
+| 0x12..0x13 | PLL Kp, unsigned Q8.8, little endian (default 1.0) |
+| 0x14..0x15 | PLL Ki in 1/s, unsigned Q8.8 (default 1.0) |
+| 0x16..0x17 | PLL Kd in s, unsigned Q8.8 (default 1.0) |
+| 0x18 | PLL Dmax, maximum differential gain, 1..255 (default 8) |
+| 0x1A..0x1B | PLL target phase, signed, in units of 1/65536 period (default 0) |
+| 0x40..0x6F | Channel A |
+| 0x70..0x9F | Channel B |
+| 0xA0..0xCF | Channel C |
+| 0xD0..0xFF | Channel D |
+
+The PLL parameters (0x10..0x1B) apply to all channels and take effect at the
+end of the transfer.
+
+Registers of a channel block, by offset from its start:
+
+| Offset | Register description |
+|--------|----------------------|
+| 0x00 | Mode, see below; takes effect at the end of the transfer |
+| 0x01 | Channel status change detection mask, see below |
+| 0x02 | User data change detection mask, see below |
+| 0x03 | Phantom voltage, in units of 0.1 V (read-only), see "Other functions"; reading it clears PHANTOM_FAULT of the channel |
+| 0x04..0x07 | Phase relative to the transmitted blocks (calibrated), signed, little endian, in units of 1/65536 frame (read-only), see "Phase detection"; 0x80000000: invalid |
+| 0x08..0x09 | Frequency deviation, signed, little endian, in units of 0.01 ppm (read-only); 0x8000: invalid |
+| 0x0B | PLL update count, modulo 256, common to all channels (read-only) |
+| 0x0C..0x0F | PLL status (read-only): word sent (13 bits), comparator output (signed, 1/4096 period), little endian |
+
+Offsets 0x04..0x0F of all channels are latched at the start of a read
+transfer, so phase, frequency, update count and PLL status read in one
+transfer belong together.
 
 Channel mode register bits. They only act while the controller is in control;
 under host control (PASSTHRU) the registers concerned are up to the host. After
@@ -1077,7 +1096,7 @@ bytes of the received data; a change in an enabled byte from one block to the
 next sets CS_CHANGED or U_CHANGED in the channel's service request detail byte
 (see 0x75). Reset value 0. Reserved bits read as 0.
 
-| Bit | Channel status mask (0x14..0x17) | User data mask (0x18..0x1B) |
+| Bit | Channel status mask (offset 0x01) | User data mask (offset 0x02) |
 |-----|------------------------------------|-------------------------------|
 | 0 | Bytes 0..5, left subchannel | Byte 0, left subchannel |
 | 1 | Bytes 6..13, left subchannel | Bytes 1..22, left subchannel |
@@ -1134,7 +1153,7 @@ Detail bits defined so far:
 |------|-----|---------|-----------------------|
 | 4..7 | 0 | CS_CHANGED: received channel status data of the channel changed | Reading channel status data of that channel (page 1, 0x00..0x2F) |
 | 4..7 | 1 | U_CHANGED: received user data of the channel changed | Reading user data of that channel (page 1, 0x40..0x6F) |
-| 4..7 | 2 | PHANTOM_FAULT: phantom voltage outside 10 V ± 0.5 V (AES42), while the controller has phantom power switched on | Reading the phantom voltage of that channel (board control 0x20..0x23); set again at the next measurement if the fault persists |
+| 4..7 | 2 | PHANTOM_FAULT: phantom voltage outside 10 V ± 0.5 V (AES42), while the controller has phantom power switched on | Reading the phantom voltage of that channel (board control, channel block offset 0x03); set again at the next measurement if the fault persists |
 
 Which bytes count for CS_CHANGED and U_CHANGED is set by the change detection
 masks in board control (see there). After reset, the masks are 0, so no
@@ -1150,7 +1169,7 @@ bits 7..6 select the channel, bits 5..0 the byte offset. The address
 increments after every byte, in reads and writes, so the buffers of all four
 channels form one 256-byte address space.
 
-The REPEAT bit in the channel's mode register (board control 0x10..0x13)
+The REPEAT bit in the channel's mode register (board control, channel block offset 0x00)
 selects how the buffer is sent:
 
 - REPEAT = 0: the host writes the buffer in one transfer; at the end of the

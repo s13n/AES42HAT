@@ -24,18 +24,29 @@ ADDR_BOARD = 0x74       # board control
 ADDR_SVCREQ = 0x75      # service request status
 ADDR_REMOTE = 0x76      # remote command buffers, 64 bytes per channel
 
-# Board control registers
+# Board control registers, global
+REG_VERSION = 0x01
 REG_SRMASK = 0x04       # 8 bytes
 REG_CONSOLE = 0x0C      # console target channel, 0xFF = none
-REG_MODE = 0x10         # one per channel
-REG_CSMASK = 0x14       # one per channel
-REG_UMASK = 0x18        # one per channel
-REG_VPHANTOM = 0x20    # one per channel, 0.1 V units
-REG_PHASE = 0x30        # 4 bytes per channel, signed, 1/65536 frame
-REG_FREQ = 0x40         # 2 bytes per channel, signed, 0.01 ppm
-REG_PLLPAR = 0x50       # 12 bytes of PLL parameters
-REG_PLLCOUNT = 0x5F     # PLL update count
-REG_PLLSTAT = 0x60      # 4 bytes per channel: word, comparator output
+REG_PLLPAR = 0x10       # 12 bytes of PLL parameters
+
+# Board control channel blocks: 0x40 + 0x30 * channel, offsets
+REG_CHANNEL = 0x40
+CHANNEL_SIZE = 0x30
+CH_MODE = 0x00
+CH_CSMASK = 0x01
+CH_UMASK = 0x02
+CH_VPHANTOM = 0x03      # 0.1 V units
+CH_PHASE = 0x04         # 4 bytes, signed, 1/65536 frame
+CH_FREQ = 0x08          # 2 bytes, signed, 0.01 ppm
+CH_PLLCOUNT = 0x0B      # PLL update count (common to all channels)
+CH_PLLSTAT = 0x0C       # 4 bytes: word, comparator output
+
+
+def chreg(ch, off):
+    """Board control register address of offset off in the block of channel ch."""
+    return REG_CHANNEL + CHANNEL_SIZE * ch + off
+
 
 # PLL parameters: name, offset, size, scale, signed
 PLL_PARAMS = [
@@ -48,7 +59,6 @@ PLL_PARAMS = [
     ("offset", 10, 2, 65536, True), # periods
 ]
 PLL_CTRL = {"parallel": 0x01, "8bit": 0x02}
-REG_VERSION = 0x7F
 
 CHANNELS = "ABCD"
 
@@ -340,7 +350,7 @@ def cmd_mode(hat, args):
     gets = [s for s in args.items if "=" not in s]
     modes = {}
     for ch in chans:
-        d = decode_mode(hat.board_read(REG_MODE + ch)[0])
+        d = decode_mode(hat.board_read(chreg(ch, CH_MODE))[0])
         for s in sets:
             k, v = s.split("=", 1)
             k = k.lower()
@@ -357,8 +367,8 @@ def cmd_mode(hat, args):
             else:
                 d[k] = parse_bool(v)
         if sets:
-            hat.board_write(REG_MODE + ch, encode_mode(d))
-            d = decode_mode(hat.board_read(REG_MODE + ch)[0])
+            hat.board_write(chreg(ch, CH_MODE), encode_mode(d))
+            d = decode_mode(hat.board_read(chreg(ch, CH_MODE))[0])
         modes[CHANNELS[ch]] = d
     for g in gets:
         if g.lower() not in decode_mode(0):
@@ -417,16 +427,16 @@ def cmd_cdmask(hat, args):
     chans = parse_channels(args.channel)
     for ch in chans:
         if args.cs is not None:
-            hat.board_write(REG_CSMASK + ch, parse_cdmask(args.cs, CS_GROUPS))
+            hat.board_write(chreg(ch, CH_CSMASK), parse_cdmask(args.cs, CS_GROUPS))
         if args.u is not None:
-            hat.board_write(REG_UMASK + ch, parse_cdmask(args.u, U_GROUPS))
+            hat.board_write(chreg(ch, CH_UMASK), parse_cdmask(args.u, U_GROUPS))
     if (args.cs is not None or args.u is not None) and not args.verbose:
         return
     obj = {}
     lines = []
     for ch in chans:
-        cs = hat.board_read(REG_CSMASK + ch)[0]
-        u = hat.board_read(REG_UMASK + ch)[0]
+        cs = hat.board_read(chreg(ch, CH_CSMASK))[0]
+        u = hat.board_read(chreg(ch, CH_UMASK))[0]
         obj[CHANNELS[ch]] = {"cs": cs, "u": u}
         lines.append(f"{CHANNELS[ch]}: cs=0x{cs:02X} ({fmt_cdmask(cs, CS_GROUPS)})"
                      f" u=0x{u:02X} ({fmt_cdmask(u, U_GROUPS)})")
@@ -552,7 +562,7 @@ def cmd_reg(hat, args):
 def cmd_voltage(hat, args):
     chans = parse_channels(args.channel)
     # only the channels asked for: reading clears their phantom fault bit
-    v = {ch: hat.board_read(REG_VPHANTOM + ch)[0] for ch in chans}
+    v = {ch: hat.board_read(chreg(ch, CH_VPHANTOM))[0] for ch in chans}
     obj = {CHANNELS[ch]: v[ch] / 10 for ch in chans}
     if args.json:
         print(json.dumps(obj))
@@ -565,16 +575,15 @@ def cmd_voltage(hat, args):
 
 def cmd_phase(hat, args):
     chans = parse_channels(args.channel)
-    raw = hat.board_read(REG_PHASE, 24)     # one transfer: latched together
-
-    def signed(i, n):
+    def signed(raw, i, n):
         v = int.from_bytes(raw[i:i + n], "little")
         top = 1 << (8 * n - 1)
         return None if v == top else v - 2 * top if v & top else v
 
     obj = {}
     for ch in chans:
-        ph, fr = signed(4 * ch, 4), signed(16 + 2 * ch, 2)
+        raw = hat.board_read(chreg(ch, CH_PHASE), 6)    # one transfer: latched together
+        ph, fr = signed(raw, 0, 4), signed(raw, 4, 2)
         obj[CHANNELS[ch]] = {
             "phase": None if ph is None else ph / 65536,
             "ppm": None if fr is None else fr / 100,
@@ -639,14 +648,16 @@ def cmd_sync(hat, args):
     chans = parse_channels(args.channel)
 
     def once():
-        raw = hat.board_read(REG_PLLCOUNT, 17)    # count + status, latched together
-        ph = hat.board_read(REG_PHASE, 24)
-        obj = {"count": raw[0]}
+        obj = {}
         for ch in chans:
-            word = int.from_bytes(raw[1 + 4 * ch:3 + 4 * ch], "little")
-            err = int.from_bytes(raw[3 + 4 * ch:5 + 4 * ch], "little", signed=True)
-            p = int.from_bytes(ph[4 * ch:4 * ch + 4], "little", signed=True)
-            f = int.from_bytes(ph[16 + 2 * ch:18 + 2 * ch], "little", signed=True)
+            # phase, frequency, count and status in one transfer: latched together
+            raw = hat.board_read(chreg(ch, CH_PHASE), CH_PLLSTAT + 4 - CH_PHASE)
+            st = CH_PLLSTAT - CH_PHASE
+            obj.setdefault("count", raw[CH_PLLCOUNT - CH_PHASE])
+            word = int.from_bytes(raw[st:st + 2], "little")
+            err = int.from_bytes(raw[st + 2:st + 4], "little", signed=True)
+            p = int.from_bytes(raw[0:4], "little", signed=True)
+            f = int.from_bytes(raw[4:6], "little", signed=True)
             obj[CHANNELS[ch]] = {
                 "word": word, "error": err / 4096,
                 "phase": None if p == -(1 << 31) else p / 65536,
@@ -697,12 +708,12 @@ def cmd_remote(hat, args):
         if args.repeat is None:
             return
     if args.repeat is not None:
-        m = hat.board_read(REG_MODE + ch)[0]
-        hat.board_write(REG_MODE + ch, (m | 0x40) if args.repeat else (m & ~0x40))
+        m = hat.board_read(chreg(ch, CH_MODE))[0]
+        hat.board_write(chreg(ch, CH_MODE), (m | 0x40) if args.repeat else (m & ~0x40))
         return
     buf = hat.bus.read_regs(ADDR_REMOTE, ch << 6, 64)
     cmds = [(buf[i], buf[i + 1]) for i in range(0, 64, 2) if (buf[i], buf[i + 1]) != (0xFF, 0xFF)]
-    repeat = bool(hat.board_read(REG_MODE + ch)[0] & 0x40)
+    repeat = bool(hat.board_read(chreg(ch, CH_MODE))[0] & 0x40)
     emit(args, {"repeat": repeat, "commands": cmds},
          [f"repeat: {'on' if repeat else 'off'}"] + [f"0x{c:02X} 0x{d:02X}" for c, d in cmds])
 
