@@ -13,3 +13,4 @@ fw/.vscode
 fw/.cache
 hw/old
 hw/temp
+__pycache__/

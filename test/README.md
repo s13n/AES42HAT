@@ -26,8 +26,8 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 | `wait [-t SEC]` | Wait until a service request is pending (`status & mask`), print the status |
 | `mode CH [FIELD[=VALUE]...]` | Show or set the channel mode |
 | `cdmask CH [--cs MASK] [--u MASK]` | Show or set the change detection masks |
-| `cs CH [--tx] [-l\|-r] [-w BYTE... [-o OFFSET]]` | Read channel status, or write transmit channel status |
-| `u CH [--tx] [-l\|-r] [-w BYTE... [-o OFFSET]]` | Same for user data |
+| `cs CH [--tx] [-l\|-r] [--raw] [-w BYTE... [-o OFFSET]]` | Read channel status (decoded, or hex with `--raw`), or write transmit channel status |
+| `u CH [--tx] [-l\|-r] [-w BYTE... [-o OFFSET]]` | Read user data (hex), or write transmit user data |
 | `reg CH REG [VALUE...] [-n COUNT] [-p PAGE]` | Read or write SRC4392 registers (passthrough) |
 
 Service request items (`ack`, `mask`): `all`, `restarted`, a channel (all its
@@ -42,7 +42,15 @@ Change detection masks: `none`, `all`, a number, or a list of groups such as
 `L0-5,R0-5` (channel status groups `0-5`, `6-13`, `14-21`; user data groups
 `0`, `1-22`, `23`); `L` or `R` alone means all groups of that subchannel.
 
-C and U data are read in a single I2C transfer, so they are consistent.
+C and U data are read in a single I2C transfer, so they are consistent. Bytes
+are shown and written as AES3 byte values: bit 0 is the first bit transmitted
+and the LSB. (The SRC4392 holds them bit-reversed; `reg -p 1` shows the raw
+buffer.) `--write` writes both subchannels unless `-l` or `-r` is given.
+
+The channel status decoding (module `aes3cs.py`) follows AES3-2-2009, clause 5,
+for the professional format, including a check of the CRCC in byte 23. Identical
+subchannels are shown once. For transmit data, the CRCC is computed by the
+SRC4392 transmitter and isn't checked.
 
 ### Examples
 
@@ -54,6 +62,8 @@ aes42hat cdmask A --cs L,R --u none          # report channel status changes
 aes42hat mask --add A:cs                     # ... on the REQ line
 aes42hat wait -t 5 && aes42hat cs A          # wait for a change, then read
 aes42hat reg A 0x13 -n 3                     # receiver status registers
+aes42hat cs A                                # decoded channel status
+aes42hat cs A --raw                          # the same as hex
 ```
 
 In a shell script:

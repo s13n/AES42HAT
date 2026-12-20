@@ -15,6 +15,8 @@ import os
 import sys
 import time
 
+import aes3cs
+
 # I2C target addresses
 ADDR_CHANNEL = 0x70     # 0x70..0x73: SRC4392 passthrough of channel A..D
 ADDR_BOARD = 0x74       # board control
@@ -418,37 +420,50 @@ def split_subchannels(buf):
     return buf[0::2], buf[1::2]
 
 
+def read_cudata(hat, ch, base, tx):
+    """Left and right 24-byte blocks as AES3 byte values (bit 0 first)."""
+    buf = aes3cs.from_src4392(hat.src_read(ch, base, 48, 2 if tx else 1))
+    return split_subchannels(buf)
+
+
 def cmd_cudata(hat, args, base):
     ch = parse_channel(args.channel)
-    page = 2 if args.tx else 1
     if args.write:
         if not args.tx:
             raise Error("received data is read-only; use --tx to write transmit data")
         vals = [parse_int(x) for x in args.write]
-        sub = 1 if args.right else 0
-        if len(vals) > 24:
+        if args.offset + len(vals) > 24:
             raise Error("at most 24 bytes per subchannel")
-        # write byte by byte into the interleaved buffer, without auto-increment
-        # across the other subchannel's bytes
-        buf = bytearray(hat.src_read(ch, base, 48, page))
-        for i, v in enumerate(vals):
-            buf[2 * (args.offset + i) + sub] = v
-        hat.src_write(ch, base, buf, page)
+        subs = [1] if args.right else [0] if args.left else [0, 1]
+        buf = bytearray(aes3cs.from_src4392(hat.src_read(ch, base, 48, 2)))
+        for sub in subs:
+            for i, v in enumerate(vals):
+                buf[2 * (args.offset + i) + sub] = v
+        hat.src_write(ch, base, aes3cs.to_src4392(buf), 2)
         return
-    buf = hat.src_read(ch, base, 48, page)
-    left, right = split_subchannels(buf)
-    obj = {"left": list(left), "right": list(right)}
+    left, right = read_cudata(hat, ch, base, args.tx)
     sel = [("left", left), ("right", right)]
     if args.left:
         sel = sel[:1]
     if args.right:
         sel = sel[1:]
+    decode = base == 0x00 and not args.raw
     if args.json:
-        print(json.dumps({k: list(v) for k, v in sel}))
-    else:
+        print(json.dumps({k: aes3cs.decode(v) if decode else list(v) for k, v in sel}))
+        return
+    if not decode:
         for k, v in sel:
             print(f"{k:5}: {hexbytes(v)}" if len(sel) > 1 else hexbytes(v))
-    return obj
+        return
+    if len(sel) == 2 and left == right:
+        sel = [("left = right", left)]
+    for n, (k, v) in enumerate(sel):
+        if len(sel) > 1:
+            print(("\n" if n else "") + f"[{k}]")
+        elif len(sel) == 1 and not (args.left or args.right):
+            print(f"[{k}]")
+        for line in aes3cs.text(aes3cs.decode(v), tx=args.tx):
+            print(line)
 
 
 # --------------------------------------------------------------------------
@@ -535,14 +550,18 @@ def main(argv=None):
 
     for name, base, what in (("cs", 0x00, "channel status"), ("u", 0x40, "user data")):
         s = sub.add_parser(name, help=f"read {what} (received, or transmit with --tx), or write transmit {what}",
-                           description=f"Reads the 24 bytes of {what} per subchannel in one transfer. "
+                           description=f"Reads the 24 bytes of {what} per subchannel in one transfer"
+                                       + (" and decodes them per AES3-2 (--raw: hex dump)" if base == 0 else "")
+                                       + ". Bytes are AES3 values (bit 0 = first transmitted bit = LSB). "
                                        "With --tx and --write, writes transmit data starting at --offset.")
         s.add_argument("channel", help="A..D")
         s.add_argument("--tx", action="store_true", help="transmit data (page 2) instead of received (page 1)")
         g = s.add_mutually_exclusive_group()
         g.add_argument("-l", "--left", action="store_true", help="left subchannel only")
-        g.add_argument("-r", "--right", action="store_true", help="right subchannel only (also for --write)")
-        s.add_argument("-w", "--write", nargs="+", metavar="BYTE", help="bytes to write (needs --tx)")
+        g.add_argument("-r", "--right", action="store_true", help="right subchannel only")
+        s.add_argument("-w", "--write", nargs="+", metavar="BYTE",
+                       help="bytes to write (needs --tx); both subchannels unless -l or -r")
+        s.add_argument("--raw", action="store_true", help="hex dump instead of decoded output")
         s.add_argument("-o", "--offset", type=int, default=0, help="first byte for --write (0..23)")
         s.set_defaults(func=lambda hat, a, base=base: cmd_cudata(hat, a, base))
 
