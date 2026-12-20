@@ -181,10 +181,20 @@ __attribute__((noreturn)) void __assert_func(char const *file, int line, char co
 void _init(void) {}
 void _fini(void) {}
 
+__attribute__((noreturn, noinline, section(".after_vectors"))) static void startup();
+
 /** Reset entry point.
  * Sets up a simple runtime environment and initializes the C/C++ library.
  */
 void ResetISR(void) {
+    startup();
+}
+
+/** Body of ResetISR. ResetISR is naked, so it has no stack frame; whatever is
+ * inlined into it must not use the stack, which the compiler doesn't
+ * guarantee (it once spilled registers above the initial stack pointer). Hence
+ * the work is done in an ordinary function that is never inlined. */
+__attribute__((noreturn, noinline, section(".after_vectors"))) static void startup() {
     sysinit();              // early system initialization to make memory usable
     startup_meminit();      // initialize .data and .bss
     __libc_init_array();    // C++ library initialization
