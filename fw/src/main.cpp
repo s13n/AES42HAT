@@ -23,6 +23,7 @@ import boardctl;
 import phantom;
 import remote;
 import phase;
+import pll;
 import console;
 import lpc8.LPC865;
 import lpc8.LPC86x;
@@ -224,8 +225,9 @@ static Clkmgr clkmgr{pint, srcbus, 4, ftm0, 0, phasemeter};
 // but with a wide tolerance; about one measurement per second is enough.
 static ConsoleOutput consoleOut{ usart1, usart0, i_SWM0, chan };   // microphone console output to the host
 static RemoteControl remote{ ftm1, usart0, consoleOut };   // Mode 2 remote control via FTM1 / MODx
+static Pll pll{ phasemeter, remote };    // Mode 2 synchronization (direct command 3)
 static PhantomMonitor phantom{ i_ADC0, wkt, 10000, svcreq, remote };
-static BoardControl boardctl{ chan, svcreq, phantom, remote, phasemeter };
+static BoardControl boardctl{ chan, svcreq, phantom, remote, phasemeter, pll };
 
 // Operational parameters for target mode I2C0: addresses 0x70..0x77; those
 // without a callback (0x77 reserved) are NACKed.

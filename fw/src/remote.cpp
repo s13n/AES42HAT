@@ -74,6 +74,14 @@ void RemoteControl::sync(unsigned ch, uint8_t cmd, uint8_t data) {
     t.syncPending = true;
 }
 
+void RemoteControl::setSyncClient(SyncClient *client, uint16_t interval) {
+    arm::IrqLock lock;
+    syncClient_ = client;
+    syncInterval_ = interval;
+    if (syncCount_ >= interval)
+        syncCount_ = 0;
+}
+
 bool RemoteControl::slotFrame(Tx &t, unsigned ch, uint8_t &slot, bool wrap) {
     for (unsigned n = 0; n < slots; ++n) {
         if (slot >= slots) {
@@ -133,6 +141,10 @@ bool RemoteControl::nextFrame(unsigned ch) {
 void RemoteControl::overflow() {
     // A new period has started, with the values written at the previous
     // overflow. Write the values for the next period.
+    if (syncClient_ && ++syncCount_ >= syncInterval_) {
+        syncCount_ = 0;
+        syncClient_->syncDue();
+    }
     for (unsigned ch = 0; ch < channels; ++ch) {
         auto &t = tx_[ch];
         t.quiet = t.nextIdle ? (t.quiet < 255 ? t.quiet + 1 : 255) : 0;

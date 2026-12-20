@@ -21,7 +21,9 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 |---------|----------|
 | `version` | Firmware version |
 | `voltage [CH]` | Phantom voltages in V (bare value for a single channel); clears the phantom fault bit of the channels read |
-| `phase [CH]` | Phase of the received block start relative to BLS in frames, and frequency deviation in ppm, measured over 64 transmit blocks; `invalid` without a signal |
+| `phase [CH]` | Phase of the received block start relative to BLS in frames, and frequency deviation in ppm, measured over 64 transmit blocks (or the PLL interval); `invalid` without a signal |
+| `pll [NAME=VALUE...]` | Show or set the mode 2 PLL parameters: `interval` (bit periods), `kp`, `ki`, `kd`, `dmax`, `offset` (periods), `structure=series\|parallel`, `bits=13\|8` |
+| `sync [CH] [-f [SEC]]` | Mode 2 PLL state: word sent, comparator output (periods), phase, ppm; `-f` prints every update (with `-j` as JSON lines) |
 | `status` | Service request status (0x75), decoded |
 | `remote CH [BYTE...] [--clear] [--repeat on\|off]` | Write the remote command buffer (command, data, ...) or show it |
 | `console [CH\|off]` | Select the channel that receives console data from the host UART |
@@ -39,7 +41,7 @@ bits), `A:cs`, `B:cs,u,phantom`, or `BYTE=VALUE` with BYTE one of global, error,
 reserved, controller, A..D.
 
 Mode fields: `passthru=on|off`, `ext=pi|src|dir|input`, `int=on|off`,
-`phantom=on|off`, `remote=mode2|mode3`, `repeat=on|off`. A field without value prints its bare
+`phantom=on|off`, `remote=mode2|mode3`, `repeat=on|off`, `sync=on|off` (mode 2 PLL). A field without value prints its bare
 value. Setting is read-modify-write: fields not mentioned stay as they are.
 
 Change detection masks: `none`, `all`, a number, or a list of groups such as
@@ -78,6 +80,9 @@ aes42hat mode all ext=src                    # all transmitters send the SRC out
 aes42hat mode A phantom                      # prints "on" or "off"
 aes42hat voltage A                           # phantom voltage, e.g. 10.0
 aes42hat -j phase A                          # {"A": {"phase": -40.12759, "ppm": -32.32}}
+aes42hat mode A sync=on                      # mode 2 PLL on channel A
+aes42hat pll kp=2 ki=0.5                     # change controller parameters
+aes42hat -j sync A -f 60 > lock.jsonl        # record the lock-in for 60 s
 aes42hat remote A 0x02 0x18                  # direct command 2: gain +6 dB, sent once
 aes42hat cdmask A --cs L,R --u none          # report channel status changes
 aes42hat mask --add A:cs                     # ... on the REQ line

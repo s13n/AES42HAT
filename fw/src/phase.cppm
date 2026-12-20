@@ -33,7 +33,9 @@ import handler;
  * A window ends with close(), which the mode 2 PLL calls whenever it sends a
  * synchronization word (direct command 3), so each word is based on all
  * blocks since the previous one. Without close(), a window ends after
- * `window` reference blocks.
+ * `window` reference blocks; while the PLL closes the windows, setAutoClose()
+ * raises that limit to `maxWindow`. When the thread has evaluated a window,
+ * it notifies the listener.
  *
  * At the end of the window the sums are handed to the thread, which computes:
  * - the phase in units of 1/65536 frame, -96..+96 frames (half a block),
@@ -48,7 +50,8 @@ import handler;
 export class PhaseMeter : public Handler {
 public:
     static constexpr unsigned channels = 4;
-    static constexpr unsigned window = 64;          //!< Maximum reference blocks per measurement
+    static constexpr unsigned window = 64;          //!< Reference blocks per measurement, unless closed
+    static constexpr unsigned maxWindow = 1024;     //!< Limit while windows are closed by close()
     static constexpr unsigned minBlocks = 4;        //!< Minimum received blocks for a valid phase
     static constexpr int32_t phaseUnit = 65536;     //!< Phase units per frame
     static constexpr int32_t invalidPhase = INT32_MIN;
@@ -63,6 +66,22 @@ public:
 
     /** End the current window now. Interrupt or thread context. */
     void close();
+
+    /** Whether a window ends by itself after `window` reference blocks. */
+    void setAutoClose(bool on) { limit_ = on ? window : maxWindow; }
+
+    /** Notified in thread context after each evaluated window. */
+    class Listener {
+    protected:
+        ~Listener() =default;
+    public:
+        virtual void measured() =0;
+    };
+    void setListener(Listener *l) { listener_ = l; }
+
+    /** Ratio of the reference sampling rate to its base rate (32, 44.1 or
+     * 48 kHz): 1, 2 or 4; 0 while unknown. */
+    unsigned rateFactor() const { return rateFactor_; }
 
     void act() override;
 
@@ -105,6 +124,9 @@ private:
     uint16_t refLast_;
     uint16_t volatile refPeriod_;   //!< Latest reference block period, 0: unknown
     bool refHave_;
+    uint16_t volatile limit_ = window;
+    uint8_t volatile rateFactor_ = 0;
+    Listener *listener_ = nullptr;
     Result result_[channels];
     uint32_t count_;
 };

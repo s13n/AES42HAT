@@ -16,6 +16,7 @@ import svcreq;
 import phantom;
 import remote;
 import phase;
+import pll;
 
 /** AES42HAT specific register set for the host.
  *
@@ -41,6 +42,15 @@ import phase;
  * - 0x40..0x47 Frequency deviation of channel A..D, 16 bits signed, little
  *   endian, in units of 0.01 ppm (read-only); 0x8000 when invalid.
  *   Phase and frequency are latched at the start of a read transfer.
+ * - 0x50..0x5B Mode 2 PLL parameters (see Pll::Params), all channels; they
+ *   take effect at the end of the transfer: 0x50 interval in bit periods
+ *   (24..255), 0x51 control bits, 0x52/0x53 Kp, 0x54/0x55 Ki (1/s),
+ *   0x56/0x57 Kd (s), each unsigned Q8.8 little endian, 0x58 Dmax (1..255),
+ *   0x5A/0x5B target phase, signed, 1/65536 period.
+ * - 0x5F Count of PLL updates, modulo 256 (read-only).
+ * - 0x60..0x6F PLL status of channel A..D, 4 bytes each (read-only): word
+ *   sent (13 bits), comparator output (signed, 1/4096 period), little
+ *   endian. 0x5F..0x6F are latched at the start of a read transfer.
  * - 0x7F Firmware version.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback {
@@ -59,6 +69,9 @@ public:
         VPHANTOM = 0x20,    //!< Phantom voltage, one per channel, 0.1 V units, read-only
         PHASE = 0x30,       //!< Phase, 4 bytes per channel, 1/65536 frame, read-only
         FREQ = 0x40,        //!< Frequency deviation, 2 bytes per channel, 0.01 ppm, read-only
+        PLLPAR = 0x50,      //!< PLL parameters, 12 bytes
+        PLLCOUNT = 0x5F,    //!< PLL update count, read-only
+        PLLSTAT = 0x60,     //!< PLL status, 4 bytes per channel, read-only
         VERSION = 0x7F,
     };
 
@@ -70,7 +83,8 @@ public:
         PHANTOM = 0x10,     //!< Phantom power on
         REMOTE = 0x20,      //!< Remote control: 0 = mode 2, 1 = mode 3
         REPEAT = 0x40,      //!< Remote command buffer sent periodically instead of once
-        MODEMASK = 0x7F,
+        SYNC = 0x80,        //!< Mode 2 PLL (direct command 3), with PHANTOM and mode 2
+        MODEMASK = 0xFF,
     };
     static constexpr unsigned EXTLOOP_SHIFT = 1;    //!< 0: Pi, 1: SRC, 2: receiver, 3: input
 
@@ -79,11 +93,12 @@ public:
     uint8_t getTxByte() override;
     void putRxByte(uint8_t) override;
 
-    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase);
+    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll);
 
 private:
     uint8_t read(uint8_t reg);
     void write(uint8_t reg, uint8_t val);
+    void storePllParams();      //!< Copy the PLL parameters into the registers
 
     uint8_t addr_;          //!< Current register address
     bool expectReg_;        //!< True when expecting the register address byte
@@ -93,11 +108,17 @@ private:
     uint8_t uMask_[channels];   //!< User data change detection masks
     int32_t phase_[channels];   //!< Phases latched at the start of a read transfer
     int16_t freq_[channels];    //!< Frequency deviations, likewise
+    static constexpr unsigned pllParSize = 12;
+    uint8_t pllPar_[pllParSize];    //!< PLL parameter registers
+    bool pllDirty_;             //!< PLL parameters written in this transfer
+    Pll::Status pllStat_[channels]; //!< PLL status, latched at the start of a read transfer
+    uint8_t pllCount_;          //!< PLL update count, likewise
     std::span<Channel> chans_;
     ServiceRequest &sr_;
     PhantomMonitor &phantom_;
     RemoteControl &remote_;
     PhaseMeter &phaseMeter_;
+    Pll &pll_;
 };
 
 //!@}

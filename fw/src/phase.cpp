@@ -37,7 +37,7 @@ void PhaseMeter::reference(uint16_t ts) {
     }
     refLast_ = ts;
     refHave_ = true;
-    if (refBlocks_ >= window) {
+    if (refBlocks_ >= limit_) {
         arm::IrqLock lock;
         closeLocked();
     }
@@ -105,6 +105,12 @@ void PhaseMeter::act() {
     if (refBlocks == 0 || refTicks == 0)
         return;
 
+    // Sampling rate family from the mean block period: base rate (32..48 kHz)
+    // above ~55 kHz equivalent, i.e. block periods over 192 / 55 kHz
+    constexpr uint32_t ftmClock = 7500000;
+    uint32_t period = refTicks / refBlocks;
+    rateFactor_ = period > 192 * ftmClock / 55000 ? 1 : period > 192 * ftmClock / 110000 ? 2 : 4;
+
     for (unsigned i = 0; i < channels; ++i) {
         auto const &a = acc[i];
         if (a.phaseCount < minBlocks) {
@@ -134,6 +140,8 @@ void PhaseMeter::act() {
         result_[i].freq = saturate((rnum + rden / 2) / rden - scale);
     }
     ++count_;
+    if (listener_)
+        listener_->measured();
 }
 
 PhaseMeter::PhaseMeter()

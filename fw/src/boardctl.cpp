@@ -17,12 +17,28 @@ bool BoardControl::select(uint8_t tgt) {
         for (unsigned i = 0; i < channels; ++i) {
             phase_[i] = phaseMeter_.phase(i);
             freq_[i] = phaseMeter_.frequency(i);
+            pllStat_[i] = pll_.status(i);
         }
+        pllCount_ = pll_.count();
     }
     return true;
 }
 
 void BoardControl::deselect() {
+    if (pllDirty_) {
+        pllDirty_ = false;
+        auto u16 = [this](unsigned i) { return uint16_t(pllPar_[i] | pllPar_[i + 1] << 8); };
+        pll_.setParams({
+            .interval = pllPar_[0],
+            .ctrl = pllPar_[1],
+            .kp = u16(2),
+            .ki = u16(4),
+            .kd = u16(6),
+            .dmax = pllPar_[8],
+            .offset = int16_t(u16(10)),
+        });
+        storePllParams();       // as limited by the PLL
+    }
     for (unsigned i = 0; i < channels && i < chans_.size(); ++i) {
         if (newMode_[i] == mode_[i])
             continue;
@@ -33,6 +49,7 @@ void BoardControl::deselect() {
         // Mode 2 remote control needs phantom power; mode 3 uses the UART instead
         remote_.setEnabled(i, (m & PHANTOM) && !(m & REMOTE));
         remote_.setRepeat(i, m & REPEAT);
+        pll_.setEnabled(i, (m & PHANTOM) && !(m & REMOTE) && (m & SYNC));
         chans_[i].setMode({
             .host = bool(m & PASSTHRU),
             .tx = Channel::TxSource((m & EXTLOOP) >> EXTLOOP_SHIFT),
@@ -74,6 +91,15 @@ uint8_t BoardControl::read(uint8_t reg) {
         return uint32_t(phase_[(reg - PHASE) / 4]) >> ((reg - PHASE) % 4 * 8);
     case FREQ ... FREQ + 2 * channels - 1:
         return uint16_t(freq_[(reg - FREQ) / 2]) >> ((reg - FREQ) % 2 * 8);
+    case PLLPAR ... PLLPAR + pllParSize - 1:
+        return pllPar_[reg - PLLPAR];
+    case PLLCOUNT:
+        return pllCount_;
+    case PLLSTAT ... PLLSTAT + 4 * channels - 1: {
+        auto const &s = pllStat_[(reg - PLLSTAT) / 4];
+        uint32_t v = s.word | uint32_t(uint16_t(s.error)) << 16;
+        return v >> ((reg - PLLSTAT) % 4 * 8);
+    }
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
         return sr_.mask(reg - SRMASK);
     case CONSOLE:
@@ -89,6 +115,10 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
     switch (reg) {
     case MODE: case MODE + 1: case MODE + 2: case MODE + 3:
         newMode_[reg - MODE] = val & MODEMASK;
+        break;
+    case PLLPAR ... PLLPAR + pllParSize - 1:
+        pllPar_[reg - PLLPAR] = val;
+        pllDirty_ = true;
         break;
     case CONSOLE:
         remote_.setConsole(val < channels ? int(val) : RemoteControl::noConsole);
@@ -115,7 +145,20 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
     }
 }
 
-BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase)
+void BoardControl::storePllParams() {
+    auto const &p = pll_.params();
+    auto put16 = [this](unsigned i, uint16_t v) { pllPar_[i] = uint8_t(v); pllPar_[i + 1] = uint8_t(v >> 8); };
+    pllPar_[0] = p.interval;
+    pllPar_[1] = p.ctrl;
+    put16(2, p.kp);
+    put16(4, p.ki);
+    put16(6, p.kd);
+    pllPar_[8] = p.dmax;
+    pllPar_[9] = 0;
+    put16(10, uint16_t(p.offset));
+}
+
+BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll)
     : addr_{0}
     , expectReg_{false}
     , mode_{}
@@ -124,12 +167,18 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , uMask_{}
     , phase_{}
     , freq_{}
+    , pllPar_{}
+    , pllDirty_{false}
+    , pllStat_{}
+    , pllCount_{0}
     , chans_{chans}
     , sr_{sr}
     , phantom_{phantom}
     , remote_{remote}
     , phaseMeter_{phase}
+    , pll_{pll}
 {
+    storePllParams();
 }
 
 /** @}*/

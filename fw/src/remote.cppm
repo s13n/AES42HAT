@@ -28,8 +28,9 @@ import console;
  * software synchronization at the end of the current one.
  *
  * Sources of frames, multiplexed per channel in this order of priority:
- * 1. Synchronization commands of the mode 2 PLL (direct command 3; the PLL
- *    is not implemented yet, see sync()).
+ * 1. Synchronization commands of the mode 2 PLL (direct command 3, see
+ *    sync()). Every `interval` bit periods, the sync client is called, so
+ *    the PLL can take its measurement and queue the next command.
  * 2. The command buffer, sent once after the host has written it.
  * 3. Console data from the host UART, for the channel selected as console
  *    target: console sequences of command 33 (command byte 0x33, see
@@ -80,6 +81,20 @@ public:
      * yet sent). */
     void sync(unsigned ch, uint8_t cmd, uint8_t data);
 
+    /** Called in interrupt context every `interval` bit periods. */
+    class SyncClient {
+    protected:
+        ~SyncClient() =default;
+    public:
+        virtual void syncDue() =0;
+    };
+
+    /** Set the sync client (nullptr: none) and its interval in bit periods. */
+    void setSyncClient(SyncClient *client, uint16_t interval);
+
+    /** Duration of a bit period in seconds. */
+    static constexpr float bitPeriod = 40000.0f / 30000000.0f;
+
     /** True while the phantom voltage of channel ch is at its normal value
      * and settled: the current and the previous bit period carry no pulse.
      * As each bit period starts with at least 1/8 T (167 us) at the normal
@@ -126,6 +141,9 @@ private:
 
     lpc865::Ftm &ftm_;
     lpc865::Usart &uart_;
+    SyncClient *volatile syncClient_ = nullptr;
+    uint16_t volatile syncInterval_ = 0;
+    uint16_t syncCount_ = 0;
     ConsoleOutput &output_;
     Tx tx_[channels] = {};
     uint8_t buf_[channels][bufferSize];

@@ -62,6 +62,7 @@ target_sources(aes42hat PUBLIC
         remote.cppm
         phantom.cppm
         phase.cppm
+        pll.cppm
         boardctl.cppm
 )
 
@@ -82,6 +83,7 @@ target_sources(aes42hat PUBLIC
     remote.cpp
     phantom.cpp
     phase.cpp
+    pll.cpp
     boardctl.cpp
     src4392_drv.cpp 
     usart_drv.cpp

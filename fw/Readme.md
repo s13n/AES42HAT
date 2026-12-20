@@ -404,6 +404,67 @@ The phase is not yet calibrated: it contains the delays from the actual block
 starts to the signals captured, which differ between BLS (transmitter) and
 RBTI (receiver). The offset is constant, but still unknown.
 
+### Mode 2 PLL
+
+Module `pll`, class `Pll`: phase frequency comparator and loop controller of
+AES42 annex C, per channel, enabled by SYNC in the channel mode (with phantom
+power and REMOTE = 0). The parameters are common to all channels and set in
+board control 0x50..0x5B; the defaults follow AES42 C.2.3 and figure C.2.
+
+Timing: every `interval` bit periods (default 72 T = 96 ms, i.e. every third
+remote control frame, as AES42 recommends), RemoteControl calls the PLL, which
+ends the phase measurement window. So each synchronization word is based on
+the mean of all received blocks since the previous one. While the PLL runs,
+the windows don't end by themselves after 64 blocks. The PLL then computes the
+words of all enabled channels and queues them; RemoteControl sends each one
+as the next frame of its channel.
+
+Phase frequency comparator (zero degree, i.e. a phase frequency detector):
+
+- The phase is taken in periods of the wordclock at the base rate. At 2x and 4x
+  sampling rates the measured phase is divided by 2 or 4 (the note in C.2.3);
+  the factor follows from the BLS period. ±2π maps to the full range of the
+  word, so 1 LSB of the 13-bit word is 1/4096 period (163 ns at 48 kHz, 177 ns
+  at 44.1 kHz).
+- Only the phase within a period counts, the block start is not aligned.
+- The comparator state follows the changes of the measured phase. These are
+  unwrapped with the block phase (± 96 frames), so even large frequency
+  offsets are tracked correctly between two words.
+- It is linear within ± 1 period. Beyond, like a tri-state phase frequency
+  detector, it stays on the same side, at the phase modulo one period; while
+  the frequencies differ it averages to about ± 1/2 period.
+- The target phase (0x5A) is subtracted first; it is meant for compensating the
+  constant offset between BLS and the receiver's buffer transfer interrupt.
+
+Loop controller, in LSB of the 13-bit word: B = Kp·x + D(s)·x, with
+D(s) = Kd·s / (1 + s·Kd/Dmax); output B·(1 + Ki/s) (series, as in figure C.2)
+or B + Ki/s·x (parallel, as the table in C.2.3 reads). With the defaults
+(Kp = 1, Ki = 1/s, Kd = 1 s, Dmax = 8) the series structure is exactly figure
+C.2, except for its averaging filter, whose job the measurement window does.
+Note that in the series structure the cross term D(s)/s adds a gain of 1 below
+about 1 Hz, so the proportional gain is effectively 2 there. D and the
+integrator are discretized with the bilinear transform at the interval; the
+integrator holds while the word is at its limit (anti-windup). The arithmetic
+is in single precision floating point (software, about 10 updates per second).
+
+The 13-bit word, centred on 0x1000, goes out as direct command 3: the upper 8
+bits as data byte, the lower 5 bits in the extended address bits 7..3 of the
+command byte (A.1.2). With PLL control bit 1 only 8 bits are sent. Enabling
+starts from the centre word with an empty integrator. While a channel has no
+valid phase (no signal), no word is sent, so the microphone keeps the last
+one.
+
+Board control 0x5F..0x6F show the update count, the word sent and the
+comparator output, latched together; `aes42hat sync -f` records them with the
+phase at every update.
+
+Measured with a CMD 42 on channel A, defaults (2026-12-20): starting from mode
+1 at −31 ppm, the microphone first went to about −200 ppm and the word hit its
+limits repeatedly during the first 5 s; from 9.3 s on the comparator output
+stayed within ± 0.01 period. In lock the phase error averaged 0 with a standard
+deviation of 31 ns, and the word varied by 36 LSB (13 bits; about 1 LSB of 8
+bits), mostly from the differential gain acting on the measurement noise.
+
 ### Fast mode
 
 The AES42 standard supports two different communication speeds for the remote
@@ -916,6 +977,15 @@ register set is developed incrementally.
 | 0x20..0x23 | Phantom voltage of channel A..D, in units of 0.1 V (read-only), see "Other functions"; reading clears PHANTOM_FAULT of the channel |
 | 0x30..0x3F | Phase of channel A..D relative to BLS, 4 bytes each, signed, little endian, in units of 1/65536 frame (read-only), see "Phase detection"; 0x80000000: invalid |
 | 0x40..0x47 | Frequency deviation of channel A..D, 2 bytes each, signed, little endian, in units of 0.01 ppm (read-only); 0x8000: invalid |
+| 0x50 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), see "Mode 2 PLL" |
+| 0x51 | PLL control: bit 0 parallel instead of series controller structure, bit 1 send 8-bit words (default 0) |
+| 0x52..0x53 | PLL Kp, unsigned Q8.8, little endian (default 1.0) |
+| 0x54..0x55 | PLL Ki in 1/s, unsigned Q8.8 (default 1.0) |
+| 0x56..0x57 | PLL Kd in s, unsigned Q8.8 (default 1.0) |
+| 0x58 | PLL Dmax, maximum differential gain, 1..255 (default 8) |
+| 0x5A..0x5B | PLL target phase, signed, in units of 1/65536 period (default 0) |
+| 0x5F | PLL update count, modulo 256 (read-only) |
+| 0x60..0x6F | PLL status of channel A..D, 4 bytes each (read-only): word sent (13 bits), comparator output (signed, 1/4096 period), little endian |
 | .... | ....                  |
 | 0x7F | Firmware Version      |
 
@@ -931,6 +1001,7 @@ reset, all bits are 0: no loopback, phantom power off, mode 2.
 | 4 | PHANTOM | 1: Phantom power on (ENx, GPO1 high) |
 | 5 | REMOTE | Remote control in mode 2 (0) or mode 3 (1) (M3x, GPO2); only relevant with phantom power on |
 | 6 | REPEAT | Remote command buffer (0x76) sent periodically instead of once per write |
+| 7 | SYNC | Mode 2 PLL: synchronization words (direct command 3); only with PHANTOM and REMOTE = 0 |
 
 The SRC4392 register fields concerned: TXIS (0x07 bits 4:3) for EXTLOOP 0..2;
 LDMUX (0x08 bit 4) and BYPMUX (0x08 bits 7:6, set equal to RXMUX in 0x0D) for
@@ -1031,7 +1102,7 @@ requested while this isn't the case is dropped.
 
 The firmware multiplexes the remote control channel between these sources, in
 order of priority: the synchronization commands of the mode 2 PLL (direct
-command 3, inserted automatically once the PLL is implemented), a pass through
+command 3, inserted automatically with SYNC set), a pass through
 the buffer (REPEAT = 0), console data, and the periodic buffer (REPEAT = 1),
 which pauses while there is anything else to send.
 
