@@ -194,9 +194,9 @@ static lpc865::Dma::Parameters const p_dma = {
 constexpr uint32_t froFrequency = 60000000;
 static clocktree::ClockTree<Clocks> clktree{ Clocks::State{ .stateFRO = froFrequency } };
 static Dma dma{ i_DMA0, nvicException(Connection::DMA0_DMA), p_dma };  // DMA controller driver
-static Usart usart0{ i_USART0 };            // Host communication USART
-static Usart usart1{ i_USART1 };            // Console mode receive USART (RX only)
-static Usart usart2{ i_USART2 };            // Mode 3 remote control USART (TX only)
+static Usart usart0{ i_USART0, nvicException(Connection::USART0_USART) };   // Host communication USART
+static Usart usart1{ i_USART1, nvicException(Connection::USART1_USART) };   // Console mode receive USART (RX only)
+static Usart usart2{ i_USART2, nvicException(Connection::USART2_USART) };   // Mode 3 remote control USART (TX only)
 static Pint pint{ i_PINT, {                 // Pin interrupt driver
     nvicException(Connection::PINT_INT0), nvicException(Connection::PINT_INT1),
     nvicException(Connection::PINT_INT2), nvicException(Connection::PINT_INT3),
@@ -261,7 +261,7 @@ int main() {
     i_GPIO.registers->DIRSET[1].set(1 << 7);
 
     print("AES42HAT\n");
-    usart0.setReceiver(&remote, nvicException(Connection::USART0_USART));   // console input
+    usart0.setReceiver(&remote);    // console input
 
     ChannelManagement mgmt{chan};
     mgmt.post();

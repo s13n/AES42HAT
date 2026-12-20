@@ -29,20 +29,32 @@ public:
         virtual void received(uint8_t) =0;
     };
 
-    /** Send as many bytes as fit into the transmitter right now. */
+    /** Queue as many bytes as fit into the transmit buffer; they are sent by
+     * the interrupt. May be called from thread and interrupt context. */
     size_t send(void const *buf, size_t size);
 
     /** Enable reception: every received byte is passed to rcv. */
-    void setReceiver(Receiver *rcv, Exception ex);
+    void setReceiver(Receiver *rcv);
+
+    /** Switch to synchronous slave mode: the clock comes from Un_SCLK.
+     * @param risingEdge Sample Un_RXD on the rising edge of SCLK (else falling).
+     * @param invertRx   Inverted receive data: rest value 0, start bit 1, data
+     *                   inverted, stop bit 0. */
+    void setSyncSlave(bool risingEdge, bool invertRx);
 
     void isr() override;
 
-    Usart(lpc8::USART::Intgr const &in);
+    Usart(lpc8::USART::Intgr const &in, Exception ex);
     ~Usart() =default;
 
 private:
     lpc8::USART::Intgr const &in_;
     Receiver *rcv_ = nullptr;
+
+    static constexpr unsigned txSize = 128;     //!< Transmit buffer (power of 2)
+    uint8_t txBuf_[txSize];
+    uint8_t volatile txHead_ = 0;
+    uint8_t volatile txTail_ = 0;
 };
 
 } // namespace

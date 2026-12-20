@@ -10,23 +10,36 @@ module;
 #include "hwreg.hpp"
 module usart_drv;
 import lpc8.USART;
+import nvic_drv;
 
 using namespace lpc8::USART;
 
 size_t lpc865::Usart::send(void const *buf, size_t size) {
     auto &hw = *in_.registers;
+    auto *p = static_cast<uint8_t const *>(buf);
     size_t res = 0;
-    if (auto *p = static_cast<uint8_t const *>(buf))
-        while ((res < size) && (hw.STAT.get().TXRDY != 0))
-            hw.TXDAT = p[res++];
+    arm::IrqLock lock;
+    while (p && res < size && uint8_t(txTail_ - txHead_) < txSize) {
+        txBuf_[txTail_ % txSize] = p[res++];
+        txTail_ = txTail_ + 1;
+    }
+    if (res)
+        hw.INTENSET = INTENSET{ .TXRDYEN = 1 };
     return res;
 }
 
-void lpc865::Usart::setReceiver(Receiver *rcv, Exception ex) {
+void lpc865::Usart::setReceiver(Receiver *rcv) {
     auto &hw = *in_.registers;
     rcv_ = rcv;
-    insert(ex);
     hw.INTENSET = INTENSET{ .RXRDYEN = 1 };
+}
+
+void lpc865::Usart::setSyncSlave(bool risingEdge, bool invertRx) {
+    auto &hw = *in_.registers;
+    CFG cfg{ .DATALEN = BIT_8, .SYNCEN = 1, .CLKPOL = risingEdge, .SYNCMST = 0, .RXPOL = invertRx };
+    hw.CFG = cfg;
+    cfg.ENABLE = 1;
+    hw.CFG = cfg;
 }
 
 void lpc865::Usart::isr() {
@@ -36,9 +49,15 @@ void lpc865::Usart::isr() {
         if (rcv_)
             rcv_->received(c);
     }
+    while (hw.STAT.get().TXRDY && txHead_ != txTail_) {
+        hw.TXDAT = txBuf_[txHead_ % txSize];
+        txHead_ = txHead_ + 1;
+    }
+    if (txHead_ == txTail_)
+        hw.INTENCLR = INTENCLR{ .TXRDYCLR = 1 };
 }
 
-lpc865::Usart::Usart(Intgr const &in)
+lpc865::Usart::Usart(Intgr const &in, Exception ex)
     : in_{in}
 {
     auto &hw = *in_.registers;
@@ -51,6 +70,7 @@ lpc865::Usart::Usart(Intgr const &in)
     hw.OSR = OSR{ .OSRVAL = 15 };
     cfg.ENABLE = 1;
     hw.CFG = cfg;
+    insert(ex);
 }
 
 /** @}*/

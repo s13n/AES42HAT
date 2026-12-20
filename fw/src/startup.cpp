@@ -75,6 +75,7 @@ inline int sysinit() {
     syscon.CLKOUTSEL = CLKOUTSEL{ .SEL=CLKOUTSEL_::SYS_PLL };
     syscon.CLKOUTDIV = CLKOUTDIV{ .DIV=10 };    // divide by 10
     syscon.FCLKSEL[0] = FCLKSEL{ .SEL=FCLKSEL_::FRO_DIV };  // USART0 clock == 30 MHz
+    syscon.FCLKSEL[1] = FCLKSEL{ .SEL=FCLKSEL_::FRO_DIV };  // USART1 clock == 30 MHz (synchronous slave)
     syscon.FCLKSEL[5] = FCLKSEL{ .SEL=FCLKSEL_::FRO };      // I2C0 clock == 60 MHz
     // SDA input filter, to give the I2C target an internal SDA hold time. Some
     // controllers (e.g. the Pi 5's RP1) change SDA only ~5 ns after the
