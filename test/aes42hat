@@ -28,7 +28,7 @@ ADDR_REMOTE = 0x76      # remote command buffers, 64 bytes per channel
 REG_VERSION = 0x01
 REG_SRMASK = 0x04       # 8 bytes
 REG_CONSOLE = 0x0C      # console target channel, 0xFF = none
-REG_PLLPAR = 0x10       # 12 bytes of PLL parameters
+REG_PLLINT = 0x10       # PLL interval in bit periods (all channels)
 
 # Board control channel blocks: 0x40 + 0x30 * channel, offsets
 REG_CHANNEL = 0x40
@@ -41,6 +41,7 @@ CH_PHASE = 0x04         # 4 bytes, signed, 1/65536 frame
 CH_FREQ = 0x08          # 2 bytes, signed, 0.01 ppm
 CH_PLLCOUNT = 0x0B      # PLL update count (common to all channels)
 CH_PLLSTAT = 0x0C       # 4 bytes: word, comparator output
+CH_PLLPAR = 0x10        # 12 bytes of PLL parameters
 
 
 def chreg(ch, off):
@@ -48,10 +49,9 @@ def chreg(ch, off):
     return REG_CHANNEL + CHANNEL_SIZE * ch + off
 
 
-# PLL parameters: name, offset, size, scale, signed
+# PLL parameters of a channel: name, offset, size, scale, signed
 PLL_PARAMS = [
-    ("interval", 0, 1, 1, False),   # bit periods (1.333 ms)
-    ("ctrl", 1, 1, 1, False),
+    ("ctrl", 0, 1, 1, False),
     ("kp", 2, 2, 256, False),
     ("ki", 4, 2, 256, False),       # 1/s
     ("kd", 6, 2, 256, False),       # s
@@ -609,23 +609,33 @@ def pll_decode(raw):
 
 
 def cmd_pll(hat, args):
-    raw = list(hat.board_read(REG_PLLPAR, 12))
-    if args.items:
-        params = {n: (o, s, sc, sg) for n, o, s, sc, sg in PLL_PARAMS}
-        for item in args.items:
-            if "=" not in item:
-                raise Error(f"expected NAME=VALUE: {item}")
-            k, v = item.split("=", 1)
-            k = k.lower()
+    items = list(args.items)
+    chans = parse_channels(items.pop(0)) if items and "=" not in items[0] else list(range(4))
+    params = {n: (o, s, sc, sg) for n, o, s, sc, sg in PLL_PARAMS}
+    raws = {ch: list(hat.board_read(chreg(ch, CH_PLLPAR), 12)) for ch in chans}
+    interval = None
+    changed = False
+    for item in items:
+        if "=" not in item:
+            raise Error(f"expected NAME=VALUE: {item}")
+        k, v = item.split("=", 1)
+        k = k.lower()
+        if k == "interval":
+            interval = int(v)
+            if not 24 <= interval <= 255:
+                raise Error("interval out of range (24..255)")
+            continue
+        changed = True
+        for raw in raws.values():
             if k == "structure":
                 if v not in ("series", "parallel"):
                     raise Error("structure must be series or parallel")
-                raw[1] = (raw[1] & ~PLL_CTRL["parallel"]) | (PLL_CTRL["parallel"] if v == "parallel" else 0)
+                raw[0] = (raw[0] & ~PLL_CTRL["parallel"]) | (PLL_CTRL["parallel"] if v == "parallel" else 0)
                 continue
             if k == "bits":
                 if v not in ("8", "13"):
                     raise Error("bits must be 8 or 13")
-                raw[1] = (raw[1] & ~PLL_CTRL["8bit"]) | (PLL_CTRL["8bit"] if v == "8" else 0)
+                raw[0] = (raw[0] & ~PLL_CTRL["8bit"]) | (PLL_CTRL["8bit"] if v == "8" else 0)
                 continue
             if k not in params or k == "ctrl":
                 raise Error(f"unknown PLL parameter: {k} "
@@ -636,12 +646,23 @@ def cmd_pll(hat, args):
             if not lo <= n <= hi:
                 raise Error(f"{k} out of range")
             raw[off:off + size] = n.to_bytes(size, "little", signed=signed)
-        hat.board_write(REG_PLLPAR, *raw)
+    if interval is not None:
+        hat.board_write(REG_PLLINT, interval)
+    if changed:
+        for ch, raw in raws.items():
+            hat.board_write(chreg(ch, CH_PLLPAR), *raw)
+    if items:
         if not args.verbose:
             return
-        raw = list(hat.board_read(REG_PLLPAR, 12))
-    d = pll_decode(raw)
-    emit(args, d, [f"{k}: {v}" for k, v in d.items()])
+        raws = {ch: list(hat.board_read(chreg(ch, CH_PLLPAR), 12)) for ch in chans}
+    obj = {"interval": hat.board_read(REG_PLLINT)[0]}
+    obj.update({CHANNELS[ch]: pll_decode(raw) for ch, raw in raws.items()})
+    if len(chans) == 1:
+        text = [f"interval: {obj['interval']}"] + [f"{k}: {v}" for k, v in obj[CHANNELS[chans[0]]].items()]
+    else:
+        text = [f"interval: {obj['interval']}"] + [
+            f"{CHANNELS[ch]}: " + " ".join(f"{k}={v}" for k, v in obj[CHANNELS[ch]].items()) for ch in chans]
+    emit(args, obj, text)
 
 
 def cmd_sync(hat, args):
@@ -759,12 +780,14 @@ def main(argv=None):
     s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
     s.set_defaults(func=cmd_phase)
 
-    s = sub.add_parser("pll", help="show or set the mode 2 PLL parameters (all channels)",
-                       description="Items NAME=VALUE: interval (bit periods of 1.333 ms, 24..255), "
-                       "kp, ki (1/s), kd (s) (0..255.99, steps of 1/256), dmax (1..255), offset "
+    s = sub.add_parser("pll", help="show or set the mode 2 PLL parameters",
+                       usage="%(prog)s [CH] [NAME=VALUE ...]",
+                       description="CH: channels (A..D, A,C or all; default all). Items NAME=VALUE: "
+                       "interval (bit periods of 1.333 ms, 24..255, common to all channels), and per "
+                       "channel kp, ki (1/s), kd (s) (0..255.99, steps of 1/256), dmax (1..255), offset "
                        "(target phase in periods, -0.5..0.5), structure=series|parallel, bits=13|8. "
                        "The PLL runs on channels with sync=on in their mode.")
-    s.add_argument("items", nargs="*")
+    s.add_argument("items", nargs="*", help="[CH] NAME=VALUE ...")
     s.set_defaults(func=cmd_pll)
 
     s = sub.add_parser("sync", help="show the mode 2 PLL state: word sent, comparator output, phase",

@@ -25,20 +25,27 @@ bool BoardControl::select(uint8_t tgt) {
 }
 
 void BoardControl::deselect() {
-    if (pllDirty_) {
-        pllDirty_ = false;
-        auto u16 = [this](unsigned i) { return uint16_t(pllPar_[i] | pllPar_[i + 1] << 8); };
-        pll_.setParams({
-            .interval = pllPar_[0],
-            .ctrl = pllPar_[1],
+    if (pllIntDirty_) {
+        pllIntDirty_ = false;
+        pll_.setInterval(pllInterval_);
+        pllInterval_ = pll_.interval();     // as limited by the PLL
+    }
+    for (unsigned ch = 0; ch < channels; ++ch) {
+        if (!(pllDirty_ & 1u << ch))
+            continue;
+        uint8_t const *r = pllPar_[ch];
+        auto u16 = [r](unsigned i) { return uint16_t(r[i] | r[i + 1] << 8); };
+        pll_.setParams(ch, {
+            .ctrl = r[0],
             .kp = u16(2),
             .ki = u16(4),
             .kd = u16(6),
-            .dmax = pllPar_[8],
+            .dmax = r[8],
             .offset = int16_t(u16(10)),
         });
-        storePllParams();       // as limited by the PLL
+        storePllParams(ch);     // as limited by the PLL
     }
+    pllDirty_ = 0;
     for (unsigned i = 0; i < channels && i < chans_.size(); ++i) {
         if (newMode_[i] == mode_[i])
             continue;
@@ -86,8 +93,8 @@ uint8_t BoardControl::read(uint8_t reg) {
         return sr_.mask(reg - SRMASK);
     case CONSOLE:
         return remote_.console() == RemoteControl::noConsole ? 0xFF : uint8_t(remote_.console());
-    case PLLPAR ... PLLPAR + pllParSize - 1:
-        return pllPar_[reg - PLLPAR];
+    case PLLINT:
+        return pllInterval_;
     default:
         return 0;
     }
@@ -115,6 +122,8 @@ uint8_t BoardControl::readChannel(unsigned ch, unsigned off) {
         uint32_t v = s.word | uint32_t(uint16_t(s.error)) << 16;
         return v >> ((off - PLLSTAT) * 8);
     }
+    case PLLPAR ... PLLPAR + pllParSize - 1:
+        return pllPar_[ch][off - PLLPAR];
     default:
         return 0;
     }
@@ -132,9 +141,9 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
     case CONSOLE:
         remote_.setConsole(val < channels ? int(val) : RemoteControl::noConsole);
         break;
-    case PLLPAR ... PLLPAR + pllParSize - 1:
-        pllPar_[reg - PLLPAR] = val;
-        pllDirty_ = true;
+    case PLLINT:
+        pllInterval_ = val;
+        pllIntDirty_ = true;
         break;
     default:
         break;
@@ -156,21 +165,28 @@ void BoardControl::writeChannel(unsigned ch, unsigned off, uint8_t val) {
         if (ch < chans_.size())
             chans_[ch].setChangeMask(csMask_[ch], uMask_[ch]);
         break;
+    case PLLPAR ... PLLPAR + pllParSize - 1:
+        if (off - PLLPAR != 1 && off - PLLPAR != 9) {   // reserved
+            pllPar_[ch][off - PLLPAR] = val;
+            pllDirty_ |= 1u << ch;
+        }
+        break;
     default:
         break;
     }
 }
 
-void BoardControl::storePllParams() {
-    auto const &p = pll_.params();
-    auto put16 = [this](unsigned i, uint16_t v) { pllPar_[i] = uint8_t(v); pllPar_[i + 1] = uint8_t(v >> 8); };
-    pllPar_[0] = p.interval;
-    pllPar_[1] = p.ctrl;
+void BoardControl::storePllParams(unsigned ch) {
+    auto const p = pll_.params(ch);
+    uint8_t *r = pllPar_[ch];
+    auto put16 = [r](unsigned i, uint16_t v) { r[i] = uint8_t(v); r[i + 1] = uint8_t(v >> 8); };
+    r[0] = p.ctrl;
+    r[1] = 0;
     put16(2, p.kp);
     put16(4, p.ki);
     put16(6, p.kd);
-    pllPar_[8] = p.dmax;
-    pllPar_[9] = 0;
+    r[8] = p.dmax;
+    r[9] = 0;
     put16(10, uint16_t(p.offset));
 }
 
@@ -183,8 +199,10 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , uMask_{}
     , phase_{}
     , freq_{}
+    , pllInterval_{0}
+    , pllIntDirty_{false}
     , pllPar_{}
-    , pllDirty_{false}
+    , pllDirty_{0}
     , pllStat_{}
     , pllCount_{0}
     , chans_{chans}
@@ -194,7 +212,9 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , phaseMeter_{phase}
     , pll_{pll}
 {
-    storePllParams();
+    pllInterval_ = pll_.interval();
+    for (unsigned ch = 0; ch < channels; ++ch)
+        storePllParams(ch);
 }
 
 /** @}*/

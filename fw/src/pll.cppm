@@ -51,9 +51,9 @@ public:
     static constexpr uint16_t center = 0x1000;
     static constexpr uint16_t wordMax = 0x1FFF;
 
-    /** Parameters, in the units of the board control registers. */
+    static constexpr uint8_t defaultInterval = 72;  //!< Bit periods between synchronization words
+    /** Parameters of a channel, in the units of the board control registers. */
     struct Params {
-        uint8_t interval = 72;      //!< Bit periods between synchronization words, 24..255
         uint8_t ctrl = 0;           //!< CTRL_ bits
         uint16_t kp = 0x0100;       //!< Proportional gain, Q8.8
         uint16_t ki = 0x0100;       //!< Integral gain in 1/s, Q8.8
@@ -71,8 +71,13 @@ public:
         int16_t error;              //!< Comparator output, 1/4096 period
     };
 
-    void setParams(Params const &p);
-    Params const &params() const { return params_; }
+    /** Set the bit periods between synchronization words (all channels),
+     * at least minInterval. */
+    void setInterval(uint8_t interval);
+    uint8_t interval() const { return interval_; }
+    /** Set the parameters of channel ch; Dmax is at least 1. */
+    void setParams(unsigned ch, Params const &p);
+    Params params(unsigned ch) const { return ch < channels ? params_[ch] : Params{}; }
 
     /** Enable or disable the PLL of channel ch. Enabling starts from the
      * centre word. Interrupt or thread context. */
@@ -99,10 +104,16 @@ private:
     void update(Chan &c, unsigned ch, int32_t phase, unsigned factor);
     void apply();
 
+    /** Controller coefficients of a channel, from its Params. */
+    struct Coef {
+        float kp, ki, kd, tau;
+    };
     PhaseMeter &phase_;
     RemoteControl &remote_;
-    Params params_;
-    float kp_, ki_, kd_, tau_, ts_;
+    uint8_t interval_ = defaultInterval;
+    float ts_ = 0;                  //!< Interval in s
+    Params params_[channels] = {};
+    Coef coef_[channels] = {};
     Chan chan_[channels] = {};
     uint8_t volatile count_ = 0;
     bool volatile closed_ = false;  //!< The current window was closed by syncDue()

@@ -439,8 +439,11 @@ interpolated) on AESOUT of channel A, which outputs the received signal
 
 Module `pll`, class `Pll`: phase frequency comparator and loop controller of
 AES42 annex C, per channel, enabled by SYNC in the channel mode (with phantom
-power and REMOTE = 0). The parameters are common to all channels and set in
-board control 0x10..0x1B; the defaults follow AES42 C.2.3 and figure C.2.
+power and REMOTE = 0). The interval is common to all channels (board control
+0x10), as one call ends the measurement windows of all channels; the other
+parameters are set per channel (channel block offsets 0x10..0x1B), as gains,
+word size and target phase depend on the microphone. The defaults follow
+AES42 C.2.3 and figure C.2.
 
 Timing: every `interval` bit periods (default 72 T = 96 ms, i.e. every third
 remote control frame, as AES42 recommends), RemoteControl calls the PLL, which
@@ -464,9 +467,10 @@ Phase frequency comparator (zero degree, i.e. a phase frequency detector):
 - It is linear within ± 1 period. Beyond, like a tri-state phase frequency
   detector, it stays on the same side, at the phase modulo one period; while
   the frequencies differ it averages to about ± 1/2 period.
-- The target phase (0x1A) is subtracted first. The measured phase is already
-  calibrated (see "Phase detection"), so the default 0 aligns the received
-  frames with the transmitted ones; the target phase is for deliberate offsets.
+- The target phase (channel block offset 0x1A) is subtracted first. The
+  measured phase is already calibrated (see "Phase detection"), so the
+  default 0 aligns the received frames with the transmitted ones; the target
+  phase is for deliberate offsets.
 
 Loop controller, in LSB of the 13-bit word: B = Kp·x + D(s)·x, with
 D(s) = Kd·s / (1 + s·Kd/Dmax); output B·(1 + Ki/s) (series, as in figure C.2)
@@ -1038,20 +1042,11 @@ written in one transfer.
 | 0x01 | Firmware version (read-only) |
 | 0x04..0x0B | Service request mask, one byte per service request status byte (see 0x75); reset value 0x01 in byte 0, else 0 |
 | 0x0C | Console target: channel 0..3 that receives console data from the host UART; other values: none (reset value 0xFF) |
-| 0x10 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), see "Mode 2 PLL" |
-| 0x11 | PLL control: bit 0 parallel instead of series controller structure, bit 1 send 8-bit words (default 0) |
-| 0x12..0x13 | PLL Kp, unsigned Q8.8, little endian (default 1.0) |
-| 0x14..0x15 | PLL Ki in 1/s, unsigned Q8.8 (default 1.0) |
-| 0x16..0x17 | PLL Kd in s, unsigned Q8.8 (default 1.0) |
-| 0x18 | PLL Dmax, maximum differential gain, 1..255 (default 8) |
-| 0x1A..0x1B | PLL target phase, signed, in units of 1/65536 period (default 0) |
+| 0x10 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), common to all channels, see "Mode 2 PLL"; takes effect at the end of the transfer |
 | 0x40..0x6F | Channel A |
 | 0x70..0x9F | Channel B |
 | 0xA0..0xCF | Channel C |
 | 0xD0..0xFF | Channel D |
-
-The PLL parameters (0x10..0x1B) apply to all channels and take effect at the
-end of the transfer.
 
 Registers of a channel block, by offset from its start:
 
@@ -1065,6 +1060,15 @@ Registers of a channel block, by offset from its start:
 | 0x08..0x09 | Frequency deviation, signed, little endian, in units of 0.01 ppm (read-only); 0x8000: invalid |
 | 0x0B | PLL update count, modulo 256, common to all channels (read-only) |
 | 0x0C..0x0F | PLL status (read-only): word sent (13 bits), comparator output (signed, 1/4096 period), little endian |
+| 0x10 | PLL control: bit 0 parallel instead of series controller structure, bit 1 send 8-bit words (default 0) |
+| 0x12..0x13 | PLL Kp, unsigned Q8.8, little endian (default 1.0) |
+| 0x14..0x15 | PLL Ki in 1/s, unsigned Q8.8 (default 1.0) |
+| 0x16..0x17 | PLL Kd in s, unsigned Q8.8 (default 1.0) |
+| 0x18 | PLL Dmax, maximum differential gain, 1..255 (default 8) |
+| 0x1A..0x1B | PLL target phase, signed, in units of 1/65536 period (default 0) |
+
+The PLL parameters of a channel (0x10..0x1B) take effect at the end of the
+transfer.
 
 Offsets 0x04..0x0F of all channels are latched at the start of a read
 transfer, so phase, frequency, update count and PLL status read in one

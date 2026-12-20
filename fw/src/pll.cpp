@@ -22,23 +22,28 @@ int32_t roundInt(float v) {
 
 } // namespace
 
-void Pll::setParams(Params const &p) {
+void Pll::setInterval(uint8_t interval) {
     arm::IrqLock lock;
-    params_ = p;
-    if (params_.interval < minInterval)
-        params_.interval = minInterval;
-    if (params_.dmax == 0)
-        params_.dmax = 1;
+    interval_ = interval < minInterval ? minInterval : interval;
     apply();
 }
 
+void Pll::setParams(unsigned ch, Params const &p) {
+    if (ch >= channels)
+        return;
+    Params q = p;
+    if (q.dmax == 0)
+        q.dmax = 1;
+    float kd = q.kd / 256.0f;
+    Coef k{ q.kp / 256.0f, q.ki / 256.0f, kd, kd / q.dmax };
+    arm::IrqLock lock;
+    params_[ch] = q;
+    coef_[ch] = k;
+}
+
 void Pll::apply() {
-    kp_ = params_.kp / 256.0f;
-    ki_ = params_.ki / 256.0f;
-    kd_ = params_.kd / 256.0f;
-    tau_ = kd_ / params_.dmax;
-    ts_ = params_.interval * RemoteControl::bitPeriod;
-    remote_.setSyncClient(active_ ? this : nullptr, params_.interval);
+    ts_ = interval_ * RemoteControl::bitPeriod;
+    remote_.setSyncClient(active_ ? this : nullptr, interval_);
     phase_.setAutoClose(!active_);
 }
 
@@ -102,12 +107,15 @@ void Pll::measured() {
 
 void Pll::update(Chan &c, unsigned ch, int32_t ph, unsigned factor) {
     Params p;
-    float kp, ki, kd, tau, ts;
+    Coef k;
+    float ts;
     {
         arm::IrqLock lock;
-        p = params_;
-        kp = kp_; ki = ki_; kd = kd_; tau = tau_; ts = ts_;
+        p = params_[ch];
+        k = coef_[ch];
+        ts = ts_;
     }
+    float kp = k.kp, ki = k.ki, kd = k.kd, tau = k.tau;
 
     // Phase within a base rate period, relative to the target: 0..1
     int32_t t = ph / int32_t(factor) - p.offset;
@@ -172,6 +180,8 @@ Pll::Pll(PhaseMeter &phase, RemoteControl &remote)
     , remote_{remote}
 {
     phase_.setListener(this);
+    for (unsigned ch = 0; ch < channels; ++ch)
+        setParams(ch, {});
     apply();
 }
 

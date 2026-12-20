@@ -21,8 +21,8 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 |---------|----------|
 | `version` | Firmware version |
 | `voltage [CH]` | Phantom voltages in V (bare value for a single channel); clears the phantom fault bit of the channels read |
-| `phase [CH]` | Phase of the received block start relative to BLS in frames, and frequency deviation in ppm, measured over 64 transmit blocks (or the PLL interval); `invalid` without a signal |
-| `pll [NAME=VALUE...]` | Show or set the mode 2 PLL parameters: `interval` (bit periods), `kp`, `ki`, `kd`, `dmax`, `offset` (periods), `structure=series\|parallel`, `bits=13\|8` |
+| `phase [CH]` | Phase of the received block start relative to the transmitted blocks (calibrated) in frames, and frequency deviation in ppm, measured over 64 transmit blocks (or the PLL interval); `invalid` without a signal |
+| `pll [CH] [NAME=VALUE...]` | Show or set the mode 2 PLL parameters of the channels (default all): `kp`, `ki`, `kd`, `dmax`, `offset` (periods), `structure=series\|parallel`, `bits=13\|8`; `interval` (bit periods) is common to all channels |
 | `sync [CH] [-f [SEC]]` | Mode 2 PLL state: word sent, comparator output (periods), phase, ppm; `-f` prints every update (with `-j` as JSON lines) |
 | `status` | Service request status (0x75), decoded |
 | `remote CH [BYTE...] [--clear] [--repeat on\|off]` | Write the remote command buffer (command, data, ...) or show it |

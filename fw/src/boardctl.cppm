@@ -32,11 +32,8 @@ import pll;
  *   ServiceRequest).
  * - 0x0C Console target: channel 0..3 that receives the console data from
  *   the host UART, any other value: none (reset value 0xFF).
- * - 0x10..0x1B Mode 2 PLL parameters (see Pll::Params), all channels; they
- *   take effect at the end of the transfer: 0x10 interval in bit periods
- *   (24..255), 0x11 control bits, 0x12/0x13 Kp, 0x14/0x15 Ki (1/s),
- *   0x16/0x17 Kd (s), each unsigned Q8.8 little endian, 0x18 Dmax (1..255),
- *   0x1A/0x1B target phase, signed, 1/65536 period.
+ * - 0x10 Mode 2 PLL interval: bit periods between synchronization words
+ *   (24..255), all channels; takes effect at the end of the transfer.
  *
  * 0x40 + 0x30 * n: block of channel n (A..D at 0x40, 0x70, 0xA0, 0xD0),
  * offsets:
@@ -54,6 +51,10 @@ import pll;
  *   (read-only).
  * - 0x0C..0x0F PLL status (read-only): word sent (13 bits), comparator
  *   output (signed, 1/4096 period), little endian.
+ * - 0x10..0x1B Mode 2 PLL parameters of the channel (see Pll::Params); they
+ *   take effect at the end of the transfer: 0x10 control bits, 0x12/0x13 Kp,
+ *   0x14/0x15 Ki (1/s), 0x16/0x17 Kd (s), each unsigned Q8.8 little endian,
+ *   0x18 Dmax (1..255), 0x1A/0x1B target phase, signed, 1/65536 period.
  * 0x04..0x0F of all channels are latched at the start of a read transfer.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback {
@@ -68,7 +69,7 @@ public:
         VERSION = 0x01,
         SRMASK = 0x04,      //!< 8 bytes, one per service request status byte
         CONSOLE = 0x0C,     //!< Console target channel (0..3), other values: none
-        PLLPAR = 0x10,      //!< PLL parameters, 12 bytes
+        PLLINT = 0x10,      //!< PLL interval in bit periods
         CHANNEL = 0x40,     //!< Start of the channel blocks
     };
     static constexpr unsigned channelSize = 0x30;   //!< Registers per channel block
@@ -84,6 +85,7 @@ public:
         FREQ = 0x08,        //!< Frequency deviation, 2 bytes, 0.01 ppm, read-only
         PLLCOUNT = 0x0B,    //!< PLL update count, read-only
         PLLSTAT = 0x0C,     //!< PLL status, 4 bytes, read-only
+        PLLPAR = 0x10,      //!< PLL parameters, 12 bytes
     };
 
     /** Fields of the channel mode registers. */
@@ -111,7 +113,7 @@ private:
     void write(uint8_t reg, uint8_t val);
     uint8_t readChannel(unsigned ch, unsigned off);
     void writeChannel(unsigned ch, unsigned off, uint8_t val);
-    void storePllParams();      //!< Copy the PLL parameters into the registers
+    void storePllParams(unsigned ch);   //!< Copy the PLL parameters of ch into the registers
 
     uint8_t addr_;          //!< Current register address
     bool expectReg_;        //!< True when expecting the register address byte
@@ -122,8 +124,10 @@ private:
     int32_t phase_[channels];   //!< Phases latched at the start of a read transfer
     int16_t freq_[channels];    //!< Frequency deviations, likewise
     static constexpr unsigned pllParSize = 12;
-    uint8_t pllPar_[pllParSize];    //!< PLL parameter registers
-    bool pllDirty_;             //!< PLL parameters written in this transfer
+    uint8_t pllInterval_;       //!< PLL interval register
+    bool pllIntDirty_;          //!< PLL interval written in this transfer
+    uint8_t pllPar_[channels][pllParSize];  //!< PLL parameter registers per channel
+    uint8_t pllDirty_;          //!< Channels whose PLL parameters were written in this transfer (bit mask)
     Pll::Status pllStat_[channels]; //!< PLL status, latched at the start of a read transfer
     uint8_t pllCount_;          //!< PLL update count, likewise
     std::span<Channel> chans_;
