@@ -465,6 +465,22 @@ stayed within ± 0.01 period. In lock the phase error averaged 0 with a standard
 deviation of 31 ns, and the word varied by 36 LSB (13 bits; about 1 LSB of 8
 bits), mostly from the differential gain acting on the measurement noise.
 
+Further measurements with the CMD 42 (software 03.00), in lock:
+
+- It evaluates only 8 bits of the word: in open loop, raising the data byte by
+  4 changed the frequency by +6.2 ppm (1.55 ppm per 8-bit LSB, i.e. ±198 ppm
+  over the range), while raising the lower 5 bits from 0 to 31 had no effect
+  (below 0.05 ppm). Accordingly, sending 8-bit words gave the same result as
+  13-bit words (32 against 35 ns).
+- The differential part is essential: with Kd = 0 or Dmax = 2 the loop
+  oscillated and slipped cycles. It amplifies the measurement noise into the
+  word (about ±1.5 LSB of 8 bits, i.e. ±2 ppm, at a few Hz), but the
+  microphone's control voltage filter passes only 1/16 of that, which moves
+  the phase by well below 1 ns. The 31..35 ns of measured phase error are
+  therefore mostly measurement noise (about 20 ns expected for windows of
+  96 ms) and possibly wander of the microphone's clock; the actual jitter
+  needs an independent measurement (oscilloscope).
+
 ### Fast mode
 
 The AES42 standard supports two different communication speeds for the remote
