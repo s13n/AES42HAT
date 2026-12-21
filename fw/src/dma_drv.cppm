@@ -87,6 +87,23 @@ public:
      */
     bool startChain(unsigned chan, Descriptor const &first, bool irq);
 
+    /** Hardware trigger of a channel without peripheral request. */
+    struct Trigger {
+        uint8_t pol:1;          //!< 1: active high or rising edge
+        uint8_t level:1;        //!< 1: level triggered, 0: edge triggered
+        uint8_t burst:1;        //!< 1: each trigger performs one burst
+        uint8_t burstpower:4;   //!< Burst size is 2 raised to this number
+    };
+    /** Start a chain of linked descriptors paced by the channel's hardware
+     * trigger (see DMA_ITRIG_INMUX) instead of its peripheral request. The
+     * descriptors are as for startChain(); reload descriptors may be in
+     * flash. */
+    bool startTriggered(unsigned chan, Descriptor const &first, Trigger trig, bool irq);
+    /** Disable the channel and wait until a transfer in progress has ended.
+     * The transfer state (remaining()) remains readable. */
+    void disable(unsigned chan);
+    /** Transfers remaining in the channel's current descriptor (XFERCOUNT + 1). */
+    unsigned remaining(unsigned chan) const;
     /** Stop the channel: disable it and abort a transfer in progress. */
     void stop(unsigned chan);
 

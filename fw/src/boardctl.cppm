@@ -19,6 +19,7 @@ import phase;
 import pll;
 import wclk;
 import rclk;
+import rclkmeter;
 
 /** AES42HAT specific register set for the host.
  *
@@ -44,6 +45,12 @@ import rclk;
  *   the host UART, any other value: none (reset value 0xFF).
  * - 0x10 Mode 2 PLL interval: bit periods between synchronization words
  *   (24..255), all channels; takes effect at the end of the transfer.
+ * - 0x20 RCLK measurement (see RclkMeter): writing starts one at the end of
+ *   the transfer, the value being the gate time in units of 10 ms; reading
+ *   gives the status bits. 0x21 CLKOUT divider used, 0x22..0x23 reference
+ *   blocks, 0x24..0x27 RCLK cycles, 0x28..0x2B FTM0 counts over them,
+ *   0x2C..0x2F FTM0 counts over the reference blocks; read-only, little
+ *   endian.
  *
  * 0x40 + 0x30 * n: block of channel n (A..D at 0x40, 0x70, 0xA0, 0xD0),
  * offsets:
@@ -70,7 +77,7 @@ import rclk;
 export class BoardControl : public lpc865::I2cTarget::Callback {
 public:
     static constexpr uint8_t address = 0x74;
-    static constexpr uint8_t firmwareVersion = 0x03;
+    static constexpr uint8_t firmwareVersion = 0x04;
 
     static constexpr unsigned channels = 4;
 
@@ -82,6 +89,8 @@ public:
         SRMASK = 0x04,      //!< 8 bytes, one per service request status byte
         CONSOLE = 0x0C,     //!< Console target channel (0..3), other values: none
         PLLINT = 0x10,      //!< PLL interval in bit periods
+        RCLKMEAS = 0x20,    //!< RCLK measurement: start (gate time) / status
+        RCLKRES = 0x21,     //!< RCLK measurement results, 15 bytes
         CHANNEL = 0x40,     //!< Start of the channel blocks
     };
     static constexpr unsigned channelSize = 0x30;   //!< Registers per channel block
@@ -118,7 +127,7 @@ public:
     uint8_t getTxByte() override;
     void putRxByte(uint8_t) override;
 
-    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll, WordClock &wclk, RclkSource &rclk);
+    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll, WordClock &wclk, RclkSource &rclk, RclkMeter &rclkMeter);
 
 private:
     uint8_t read(uint8_t reg);
@@ -140,6 +149,8 @@ private:
     bool rateDirty_;            //!< Rate written in this transfer
     uint8_t rclkReg_;           //!< RCLK source register as written
     bool rclkDirty_;            //!< RCLK source written in this transfer
+    uint8_t measGate_;          //!< RCLK measurement gate time as written
+    bool measStart_;            //!< RCLK measurement requested in this transfer
     uint8_t pllInterval_;       //!< PLL interval register
     bool pllIntDirty_;          //!< PLL interval written in this transfer
     uint8_t pllPar_[channels][pllParSize];  //!< PLL parameter registers per channel
@@ -154,6 +165,7 @@ private:
     Pll &pll_;
     WordClock &wclk_;
     RclkSource &rclk_;
+    RclkMeter &rclkMeter_;
 };
 
 //!@}

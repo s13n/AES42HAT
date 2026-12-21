@@ -113,7 +113,7 @@ void Channel::applyMode() {
 }
 
 void Channel::requestRegs() {
-    ++regGen_;
+    regGen_ = regGen_ + 1;
     bus_.requestRegWrite(in_.in.addr);
 }
 

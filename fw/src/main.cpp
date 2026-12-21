@@ -15,6 +15,7 @@ import srcbus;
 import usart_drv;
 import wkt_drv;
 import rclk;
+import rclkmeter;
 import spi_drv;
 import handler;
 import clkmgr;
@@ -232,7 +233,8 @@ static RemoteControl remote{ ftm1, usart0, consoleOut };   // Mode 2 remote cont
 static Pll pll{ phasemeter, remote };    // Mode 2 synchronization (direct command 3)
 static PhantomMonitor phantom{ i_ADC0, wkt, 10000, svcreq, remote };
 static RclkSource rclk{ chan };            // Channel driving RCLK with its RXCKO
-static BoardControl boardctl{ chan, svcreq, phantom, remote, phasemeter, pll, wclk, rclk };
+static RclkMeter rclkMeter{ i_SYSCON, i_INPUTMUX, pint, 5, dma, ftm0, phasemeter };  // RCLK measurement: CLKOUT (TP9), PINT5, DMA 14
+static BoardControl boardctl{ chan, svcreq, phantom, remote, phasemeter, pll, wclk, rclk, rclkMeter };
 
 // Operational parameters for target mode I2C0: addresses 0x70..0x77; those
 // without a callback (0x77 reserved) are NACKed.

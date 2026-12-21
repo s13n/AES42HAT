@@ -29,6 +29,11 @@ REG_VERSION = 0x01
 REG_RATE = 0x02         # transmit rate factor (bits 1..0), bit 7 WCLK running
 RATES = {0: "off", 1: "single", 2: "double", 3: "quad"}
 REG_RCLK = 0x03         # RCLK source: bits 2..0 channel + 1, bits 5..4 RXCKOD, bit 7 in effect
+REG_RCLKMEAS = 0x20     # RCLK measurement: write gate (10 ms), read status; results 0x21..0x2F
+MEAS_BUSY, MEAS_VALID, MEAS_NOSIGNAL, MEAS_TOOSLOW = 0x80, 0x40, 0x20, 0x10
+FTM_RATE = 7.5e6        # nominal FTM0 count rate (FRO, +/-1 %)
+ADDR_CS2000 = 0x4F      # clock synthesizer
+CS2000_DEVCFG1 = 0x03   # bits 2..1 AuxOutSrc: 0 RefClk, 1 CLK_IN, 2 CLK_OUT, 3 lock
 WIEN_GPIO = 5           # Pi GPIO driving ~WIEN (wordclock input buffer enable, active low)
 REG_SRMASK = 0x04       # 8 bytes
 REG_CONSOLE = 0x0C      # console target channel, 0xFF = none
@@ -841,6 +846,51 @@ def cmd_rclk(hat, args):
     emit(args, obj, [text])
 
 
+def cmd_measure(hat, args):
+    gate = round(args.gate * 100)
+    if not 1 <= gate <= 255:
+        raise Error("gate time must be 0.01 .. 2.55 s")
+    old = None
+    if args.rclk:           # route RCLK (CS2000 CLK_IN) to ACLK = CLKIN of the controller
+        old = hat.bus.read_regs(ADDR_CS2000, CS2000_DEVCFG1, 1)[0]
+        hat.bus.write_regs(ADDR_CS2000, CS2000_DEVCFG1, [(old & ~0x06) | 0x02])
+    try:
+        hat.board_write(REG_RCLKMEAS, gate)
+        deadline = time.monotonic() + args.gate + 1.0
+        time.sleep(0.01)
+        while (st := hat.board_read(REG_RCLKMEAS)[0]) & MEAS_BUSY:
+            if time.monotonic() > deadline:
+                raise Error("measurement didn't finish")
+            time.sleep(0.02)
+    finally:
+        if old is not None:
+            hat.bus.write_regs(ADDR_CS2000, CS2000_DEVCFG1, [old])
+    if not st & MEAS_VALID:
+        reason = "no signal" if st & MEAS_NOSIGNAL else "signal too slow" if st & MEAS_TOOSLOW else f"status 0x{st:02X}"
+        if args.json:
+            print(json.dumps({"valid": False, "error": reason}))
+            return 1
+        raise Error(f"measurement failed: {reason}")
+    r = hat.board_read(REG_RCLKMEAS + 1, 15)
+    div = r[0]
+    ref_blocks = int.from_bytes(r[1:3], "little")
+    cycles = int.from_bytes(r[3:7], "little")
+    ticks = int.from_bytes(r[7:11], "little")
+    ref_ticks = int.from_bytes(r[11:15], "little")
+    obj = {"valid": True, "div": div, "cycles": cycles, "ticks": ticks,
+           "ref_ticks": ref_ticks, "ref_blocks": ref_blocks,
+           "hz_fro": cycles / ticks * FTM_RATE}
+    lines = [f"{obj['hz_fro']:.1f} Hz (FRO time base, +/-1 %), CLKOUT divider {div}, {cycles} cycles"]
+    if ref_blocks:
+        ratio = cycles / ticks * ref_ticks / (ref_blocks * 192)   # RCLK cycles per transmit frame
+        obj["fs_ratio"] = ratio
+        lines.append(f"{ratio:.6f} x transmit frame rate")
+        if args.fs:
+            obj["hz"] = ratio * args.fs
+            lines.append(f"{ratio * args.fs:.3f} Hz at fs = {args.fs:g} Hz")
+    emit(args, obj, lines)
+
+
 def cmd_version(hat, args):
     v = hat.board_read(REG_VERSION)[0]
     emit(args, {"version": v}, [str(v)])
@@ -899,6 +949,17 @@ def main(argv=None):
     s.add_argument("source", nargs="?")
     s.add_argument("-d", "--div", type=int, default=1, help="RXCKO divider 1, 2, 4, 8 (default 1)")
     s.set_defaults(func=cmd_rclk)
+
+    s = sub.add_parser("measure", help="measure the frequency at the controller's CLKIN (ACLK)",
+                       description="The controller counts CLKOUT (TP9) switched to CLKIN. ACLK is the "
+                       "clock synthesizer's AUX_OUT: normally the 10 MHz reference; with --rclk, AUX_OUT "
+                       "is switched to CLK_IN (RCLK) for the measurement and restored afterwards. The "
+                       "result relative to the transmit frame rate comes from the phase meter's BLS "
+                       "period, and is exact as long as MCLK comes from the reference.")
+    s.add_argument("-g", "--gate", type=float, default=1.0, help="gate time in s, 0.01..2.55 (default 1)")
+    s.add_argument("--rclk", action="store_true", help="measure RCLK (CS2000 AUX_OUT = CLK_IN)")
+    s.add_argument("--fs", type=float, help="nominal transmit frame rate in Hz, for an absolute result")
+    s.set_defaults(func=cmd_measure)
 
     s = sub.add_parser("sync", help="show the mode 2 PLL state: word sent, comparator output, phase",
                        description="Comparator output in periods of the base rate wordclock. With "

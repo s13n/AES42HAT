@@ -33,6 +33,10 @@ void BoardControl::deselect() {
         rclkDirty_ = false;
         rclk_.select(rclkReg_);
     }
+    if (measStart_) {
+        measStart_ = false;
+        rclkMeter_.start(measGate_);
+    }
     if (pllIntDirty_) {
         pllIntDirty_ = false;
         pll_.setInterval(pllInterval_);
@@ -107,6 +111,22 @@ uint8_t BoardControl::read(uint8_t reg) {
         return remote_.console() == RemoteControl::noConsole ? 0xFF : uint8_t(remote_.console());
     case PLLINT:
         return pllInterval_;
+    case RCLKMEAS:
+        return rclkMeter_.status();
+    case RCLKRES ... RCLKRES + 14: {
+        auto const &r = rclkMeter_.result();
+        unsigned off = reg - RCLKRES;
+        auto byte = [](uint32_t v, unsigned i) { return uint8_t(v >> 8 * i); };
+        if (off == 0)
+            return r.div;
+        if (off < 3)
+            return byte(r.refBlocks, off - 1);
+        if (off < 7)
+            return byte(r.cycles, off - 3);
+        if (off < 11)
+            return byte(r.ticks, off - 7);
+        return byte(r.refTicks, off - 11);
+    }
     default:
         return 0;
     }
@@ -165,6 +185,10 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
         pllInterval_ = val;
         pllIntDirty_ = true;
         break;
+    case RCLKMEAS:
+        measGate_ = val;
+        measStart_ = true;
+        break;
     default:
         break;
     }
@@ -210,7 +234,7 @@ void BoardControl::storePllParams(unsigned ch) {
     put16(10, uint16_t(p.offset));
 }
 
-BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll, WordClock &wclk, RclkSource &rclk)
+BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll, WordClock &wclk, RclkSource &rclk, RclkMeter &rclkMeter)
     : addr_{0}
     , expectReg_{false}
     , mode_{}
@@ -223,6 +247,8 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , rateDirty_{false}
     , rclkReg_{0}
     , rclkDirty_{false}
+    , measGate_{0}
+    , measStart_{false}
     , pllInterval_{0}
     , pllIntDirty_{false}
     , pllPar_{}
@@ -237,6 +263,7 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , pll_{pll}
     , wclk_{wclk}
     , rclk_{rclk}
+    , rclkMeter_{rclkMeter}
 {
     pllInterval_ = pll_.interval();
     for (unsigned ch = 0; ch < channels; ++ch)

@@ -22,6 +22,7 @@ Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 | `version` | Firmware version |
 | `rate [FACTOR]` | Show or set the transmit rate factor: `0`/`off` (WCLK off), `1`/`single`, `2`/`double`, `3`/`quad`; WCLK runs at the base rate |
 | `rclk [SOURCE] [-d DIV]` | Show or select the source of `RCLK`: `off`, `A`..`D` (`RXCKO` of the channel, divided by DIV = 1, 2, 4, 8) or `wck` (wordclock input, `~WIEN` on GPIO5 via `pinctrl`/sudo); switches in a safe order, see fw/Readme.md "RCLK source" |
+| `measure [-g SEC] [--rclk] [--fs HZ]` | Measure the frequency at the controller's CLKIN (ACLK): in Hz with the FRO time base (+/-1 %) and as a multiple of the transmit frame rate (exact while MCLK comes from the reference); `--rclk` switches the CS2000 AUX_OUT to CLK_IN (RCLK) for the measurement; `--fs` gives the frame rate for a result in Hz |
 | `voltage [CH]` | Phantom voltages in V (bare value for a single channel); clears the phantom fault bit of the channels read |
 | `phase [CH]` | Phase of the received block start relative to the transmitted blocks (calibrated) in frames, and frequency deviation in ppm, measured over 64 transmit blocks (or the PLL interval); `invalid` without a signal |
 | `pll [CH] [NAME=VALUE...]` | Show or set the mode 2 PLL parameters of the channels (default all): `kp`, `ki`, `kd`, `dmax`, `offset` (periods), `structure=series\|parallel`, `bits=13\|8`; `interval` (bit periods) is common to all channels |

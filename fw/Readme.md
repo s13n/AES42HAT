@@ -1073,7 +1073,71 @@ pin state after exiting (unlike `gpioset`). Later, the device tree is to take
 over `~WIEN`. Until GPIO5 is driven, its pull-up keeps the wordclock input
 disabled.
 
-The Pi can measure the frequency of `RCLK` on GPIO6.
+The Pi can measure the frequency of `RCLK` on GPIO6, the controller as
+described in the next section.
+
+### RCLK measurement
+
+The controller doesn't see `RCLK`, but the clock synthesizer can route its
+CLK_IN to AUX_OUT, i.e. `ACLK` (CS2000 register 0x03, AuxOutSrc = 01), which
+arrives at `CLKIN` (`PIO0_1`). Nothing else uses `ACLK` at present: the
+SRC4392 take MCLK as reference for the DIR and the SRC, and in the controller
+`CLKIN` only feeds the system PLL, which only drives `CLKOUT` (TP9).
+
+The FTM0 channels can't be used: their pins are fixed (UM11607 table 389), and
+those of the free channel 1 are taken (`MISO`, `CSC`, `MODB`). Instead, the
+firmware (module `rclkmeter`, class `RclkMeter`) lets a DMA channel count:
+
+- On request of the host (board control 0x20), `CLKOUT` is switched to the
+  external clock, divided by `CLKOUTDIV` (1..255). Pin interrupt 5 watches
+  the `CLKOUT` pin (TP9, `PIO0_9`) in high level mode, so its request follows
+  `CLKOUT`; it is not enabled in the NVIC, but triggers DMA channel 14 (no
+  peripheral request, `DMA_ITRIG_INMUX14` = GPIO_INT5) at every rising edge,
+  one transfer per trigger (TRIGBURST, burst size 1). Each transfer copies the
+  FTM0 counter to memory. So the DMA counts the edges and keeps the time
+  stamps without the CPU; interrupt latencies (`SrcBus::request()` keeps
+  interrupts disabled for about 14 us at every `BLS`) don't matter.
+- Descriptor chain: the channel descriptor takes one transfer to a dummy
+  word, the next descriptor one to the first time stamp, the last one, linked
+  to itself, 1024 transfers each to the latest time stamp, with an interrupt
+  at each reload that counts the reloads. The edge count is the number of
+  transfers of the last descriptor. The two reload descriptors are constant
+  and live in flash (`constinit`); the DMA reads them from there without
+  problems. RAM cost of the whole measurement: about 130 bytes.
+- The dummy is needed because enabling the channel while the trigger is high
+  may count as a trigger. Before that, the pin interrupt is set up, including
+  clearing its status: a stale status from the previous run produced a second
+  spurious trigger that went into the first time stamp, which made results
+  sporadically up to one edge period too high.
+- Each measurement consists of runs that start and stop in the SysTick
+  interrupt (10 ms ticks): a probe of 10 ms with `CLKOUTDIV` = 255 (or of
+  100 ms with 1 for slow signals), then the gate with `CLKOUTDIV` chosen for
+  about 5 kHz of edges (at most 255). The tick count gives the duration of a
+  run coarsely, which resolves the wraps of the 16-bit counter. The first
+  and last edge must lie within one wrap (8.7 ms) of the start and stop, so
+  `CLKOUT` must be faster than about 300 Hz. Afterwards, `CLKOUT` returns to
+  the system PLL divided by 10. A pin interrupt on the unbonded `PIO1_11`
+  also sees `CLKOUT` (tested), should TP9 be needed otherwise.
+- The result is the number of `RCLK` cycles between the first and last edge
+  (edges times divider) and their duration in FTM0 counts, whose clock is
+  the FRO (7.5 MHz nominal, +/-1 %). The transmit blocks (`BLS`) completed
+  during the gate, with their FTM0 counts, relate it to the transmit frame
+  rate; this is exact while MCLK comes from the 10 MHz reference.
+
+Results (December 2026, `aes42hat measure`, 1 s gate, 6 measurements each):
+
+| Signal | Result |
+|---|---|
+| `ACLK` = 10 MHz reference | 208.3333 x fs, -0.2 .. +0.4 ppm from the expected value |
+| `RXCKO` A / 8 (CMD 42 locked, 3.07 MHz) | -31.5 .. -33.1 ppm from 64 x fs (12 measurements), the phase meter reports -32.3 ppm |
+| `RXCKO` A / 2 (12.3 MHz) | -31.9 .. -32.2 ppm from 256 x fs |
+| `RXCKO` A / 1 (24.6 MHz) | -31.6 .. -32.6 ppm from 512 x fs |
+| `RXCKO` A / 8, 0.1 s gate | -26.8 .. -34.7 ppm |
+
+An earlier version counted the edges with an interrupt, which lost edges at
+high rates through the interrupt latency; the DMA has no such problem, and
+any `RXCKO` divider works, even at 24.6 MHz on `CLKIN` (specified up to
+25 MHz).
 
 ## I2C register maps
 
@@ -1109,6 +1173,12 @@ written in one transfer.
 | 0x04..0x0B | Service request mask, one byte per service request status byte (see 0x75); reset value 0x01 in byte 0, else 0 |
 | 0x0C | Console target: channel 0..3 that receives console data from the host UART; other values: none (reset value 0xFF) |
 | 0x10 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), common to all channels, see "Mode 2 PLL"; takes effect at the end of the transfer |
+| 0x20 | RCLK measurement: writing starts one at the end of the transfer, the value being the gate time in units of 10 ms (0 counts as 1); ignored while one is in progress. Read: bit 7 busy, bit 6 result valid, bit 5 no signal, bit 4 signal too slow. See "RCLK measurement" |
+| 0x21 | CLKOUT divider used (read-only) |
+| 0x22..0x23 | Transmit blocks during the gate, 0 if none (read-only) |
+| 0x24..0x27 | RCLK cycles counted (read-only) |
+| 0x28..0x2B | FTM0 counts over these cycles (7.5 MHz nominal, read-only) |
+| 0x2C..0x2F | FTM0 counts over the transmit blocks (read-only) |
 | 0x40..0x6F | Channel A |
 | 0x70..0x9F | Channel B |
 | 0xA0..0xCF | Channel C |

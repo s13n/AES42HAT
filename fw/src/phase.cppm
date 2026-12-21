@@ -93,6 +93,11 @@ public:
 
     /** Number of completed measurements. */
     uint32_t count() const { return count_; }
+    /** Running totals of the reference (BLS) periods since reset: FTM counts
+     * and blocks, both wrapping. Differences of two snapshots give the
+     * reference period over an interval. Interrupt context or locked. */
+    uint32_t refTotalTicks() const { return refTotalTicks_; }
+    uint32_t refTotalBlocks() const { return refTotalBlocks_; }
 
     PhaseMeter();
 
@@ -122,6 +127,8 @@ private:
     uint32_t refTicks_, doneRefTicks_;
     uint16_t refBlocks_, doneRefBlocks_;
     uint16_t refLast_;
+    uint32_t volatile refTotalTicks_;   //!< FTM counts of all reference blocks, wrapping
+    uint32_t volatile refTotalBlocks_;  //!< Reference blocks counted, wrapping
     uint16_t volatile refPeriod_;   //!< Latest reference block period, 0: unknown
     bool refHave_;
     uint16_t volatile limit_ = window;

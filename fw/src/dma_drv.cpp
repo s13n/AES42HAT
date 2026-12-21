@@ -59,6 +59,48 @@ bool lpc865::Dma::startChain(unsigned chan, Descriptor const &first, bool irq) {
     return true;
 }
 
+bool lpc865::Dma::startTriggered(unsigned chan, Descriptor const &first, Trigger trig, bool irq) {
+    if (chan > in_.max_channel)
+        return false;
+    auto &hw = *in_.registers;
+    auto &desc = par_.descs[chan];
+    uint32_t mask = 1u << chan;
+    hw.ENABLECLR0 = mask;
+    desc.src = first.src;
+    desc.dst = first.dst;
+    desc.link = first.link;
+    hw.CHANNEL[chan].CFG = {
+        .PERIPHREQEN=0, .HWTRIGEN=1, .TRIGPOL=trig.pol, .TRIGTYPE=trig.level,
+        .TRIGBURST=trig.burst, .BURSTPOWER=trig.burstpower
+    };
+    hw.CHANNEL[chan].XFERCFG = std::bit_cast<CHANNEL_XFERCFG>(first.xfer);
+    if (irq)
+        hw.INTENSET0 = mask;
+    else
+        hw.INTENCLR0 = mask;
+    hw.INTA0 = mask;
+    hw.INTB0 = mask;
+    hw.SETVALID0 = mask;
+    hw.ENABLESET0 = mask;
+    return true;
+}
+
+void lpc865::Dma::disable(unsigned chan) {
+    if (chan > in_.max_channel)
+        return;
+    auto &hw = *in_.registers;
+    uint32_t mask = 1u << chan;
+    hw.ENABLECLR0 = mask;
+    while (hw.BUSY0.val() & mask)
+        ;
+}
+
+unsigned lpc865::Dma::remaining(unsigned chan) const {
+    if (chan > in_.max_channel)
+        return 0;
+    return in_.registers->CHANNEL[chan].XFERCFG.get().XFERCOUNT + 1;
+}
+
 bool lpc865::Dma::start(Mem mem, void *buf, size_t size) {
     if (mem.chan > in_.max_channel || !buf || size == 0)
         return false;

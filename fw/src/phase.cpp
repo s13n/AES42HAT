@@ -44,6 +44,8 @@ void PhaseMeter::reference(uint16_t ts) {
         refPeriod_ = p;
         refTicks_ += p;
         ++refBlocks_;
+        refTotalTicks_ = refTotalTicks_ + p;
+        refTotalBlocks_ = refTotalBlocks_ + 1;
     }
     refLast_ = ts;
     refHave_ = true;
@@ -159,6 +161,8 @@ PhaseMeter::PhaseMeter()
     : chan_{}
     , done_{}
     , refTicks_{0}
+    , refTotalTicks_{0}
+    , refTotalBlocks_{0}
     , doneRefTicks_{0}
     , refBlocks_{0}
     , doneRefBlocks_{0}
