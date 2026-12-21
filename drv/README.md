@@ -65,8 +65,38 @@ double, quad speed); capture and playback always run at the same rate.
 | `AES x Deviation` | received rate against the transmitted one, 0.01 ppm; -32768: no signal (read only) |
 | `AES x Phantom Voltage` | 0.1 V; reading it clears the channel's phantom fault service request |
 | `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D |
+| `AES x Capture Path` | `SRC` (default): the input always through the SRC4392's sample rate converter; `Auto`: directly from the receiver while the input is synchronous (firmware 6) |
+| `AES x Frequency Lock` | the input is synchronous to the local clock (read only, change notification) |
+| `AES x SRC Bypass` | the SRC is bypassed (read only, change notification) |
 
 `alsactl store` keeps the settings, and they are restored at boot.
+
+## SRC bypass
+
+A synchronous input doesn't need the sample rate converter, and is better
+off without: the SRC isn't bit-transparent and adds its group delay. With
+`AES x Capture Path` = `Auto`, the driver bypasses it while the channel has
+frequency lock:
+
+- the receiver is locked,
+- the phase within the frame (0 = received preambles aligned with the
+  transmitted ones) is within ±25 % of a frame (AES11),
+- and it moves by at most 1/32 frame from one measurement window to the
+  next (excludes a source still pulling in),
+
+for 4 successive windows (64 blocks, 256 ms at 48 kHz; a mode 2 microphone
+ends them about every 96 ms). Frequency lock is lost at the first window
+that fails, and the SRC takes over again. The driver polls the controller
+every 50 ms. The channels are independent; a switch changes the delay of
+the channel by the SRC's group delay (5 samples at 48 kHz) and is reported
+by `AES x SRC Bypass`. The critical zone of the SRC4392, where samples slip,
+is at +0.38..+0.45 frame (measured at 48 kHz, see `fw/Readme.md`, "Receive
+path and SRC bypass").
+
+Tested with a CMD 42 in mode 2 at 48 kHz: frequency lock and bypass about
+8 s after switching on the microphone's synchronization, then stable, with
+one switch only; the bypassed signal is bit-clean (test signal within the
+microphone's dither).
 
 ## Clock sources
 
@@ -133,3 +163,7 @@ belongs in the plugin.
 - Phantom power is restored by `alsactl` at boot; whether that is wanted is
   undecided.
 - The Word Clock source has not been tested with the driver yet.
+- The margin of the SRC bypass at 96 and 192 kHz has not been measured
+  (the CMD 42 only runs at 48 kHz).
+- When the card registers again (module reload), `alsactl restore` sets
+  the controls to the saved state, including phantom power.

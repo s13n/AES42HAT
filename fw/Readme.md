@@ -1205,12 +1205,15 @@ The firmware provides the mechanism only: it switches AOUTS as BYPASS says,
 whatever the state of the input, and reports the measurements. The decision
 when to bypass the SRC is the host's. The intended policy (Linux driver):
 
-- Frequency lock when RXLOCK is set, the phase is valid and its fractional
+- Frequency lock when RXLOCK is set, the phase is valid, its fractional
   part (the phase within a frame, 0 meaning the received preambles coincide
-  with the transmitted ones) is within +/-25 % of a frame (AES11), for N
-  successive measurement windows (e.g. N = 4, about 1 s at 48 kHz).
-- It is lost at the first window outside the range, at an invalid phase, or
-  when RXLOCK goes away.
+  with the transmitted ones) is within +/-25 % of a frame (AES11), and the
+  phase moved by at most 1/32 frame since the previous window, for N = 4
+  successive measurement windows. Without the last condition, a source
+  still pulling in (a microphone in mode 2) passes through the range slowly
+  enough to meet it for a few windows, and the bypass flapped.
+- It is lost at the first window that fails, at an invalid phase, or when
+  RXLOCK goes away.
 - BYPASS only while frequency lock holds.
 - Switched at any time, also while the host's PCM stream runs (with the
   HAT as clock provider it runs continuously anyway), and for each channel on
