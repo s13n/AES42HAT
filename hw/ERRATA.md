@@ -79,11 +79,9 @@ channels (firmware 5, MCLK 24.576 MHz):
 - 48 and 96 kHz: all 8 channels bit-exact.
 - 192 kHz: A and C bit-exact; B and D arrive shifted right by one bit.
 
-The direction (SRC → Pi) and the cause follow from the circuit; neither a
-scope measurement of the edges nor a rework has confirmed them yet.
-
-**Fix for boards used with the Raspberry Pi only (not yet verified):**
-replace R25 and R45 with 0 Ω. On the Pi these header pins are inputs, so
+**Fix for boards used with the Raspberry Pi only:** replace R25 and R45
+with 0 Ω (or bridge them). Verified 2026-12-21 on one board: all 8 channels
+bit-exact at 48, 96, 192 and 216 kHz (MCLK 27.648 MHz). On the Pi these header pins are inputs, so
 SDOUTA doesn't drive against anything. This gives up the BeagleY-AI
 compatibility of the board. A board for the BeagleY-AI keeps 1k5 and is
 presumably limited to double rate on channels B and D as well (not tested).
