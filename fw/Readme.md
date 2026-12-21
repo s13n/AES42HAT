@@ -1173,6 +1173,65 @@ high rates through the interrupt latency; the DMA has no such problem, and
 any `RXCKO` divider works, even at 24.6 MHz on `CLKIN` (specified up to
 25 MHz).
 
+### Receive path and SRC bypass
+
+Status: specified, not implemented yet.
+
+Port A of each SRC4392 normally outputs the SRC output (AOUTS = 3 in register
+0x03), so any input, synchronous or not, reaches the host at the local rate. A
+source that is synchronous to the local clock doesn't need the SRC, and it is
+better off without: the SRC isn't bit-transparent and adds its group delay.
+With BYPASS (board control, channel block offset 0x20, bit 0), port A outputs
+the receiver (DIR) output instead (AOUTS = 2). The SRC keeps tracking its
+input meanwhile, so switching back to it is quick.
+
+Two kinds of lock are told apart:
+
+- **Receiver lock**: the DIR's PLL is locked to the incoming signal (no UNLOCK,
+  the LOCK output and LED). It says nothing about the relation to the local
+  clock. Reported as RXLOCK (offset 0x20, bit 6), and a change as service
+  request RXLOCK_CHANGED.
+- **Frequency lock**: the incoming signal is synchronous to the local clock,
+  with its frames close enough to the local ones for the DIR output to be
+  taken over without slips. It is judged from the phase measurement
+  (offsets 0x04..0x0A).
+
+The firmware provides the mechanism only: it switches AOUTS as BYPASS says,
+whatever the state of the input, and reports the measurements. The decision
+when to bypass the SRC is the host's. The intended policy (Linux driver):
+
+- Frequency lock when RXLOCK is set, the phase is valid and its fractional
+  part (the phase within a frame, 0 meaning the received preambles coincide
+  with the transmitted ones) is within +/-25 % of a frame (AES11), for N
+  successive measurement windows (e.g. N = 4, about 1 s at 48 kHz).
+- It is lost at the first window outside the range, at an invalid phase, or
+  when RXLOCK goes away.
+- BYPASS only while frequency lock holds.
+
+The measurement count (offset 0x0A) advances with every completed window, so
+the host can tell new measurements from ones already seen. It is latched with
+the phase and the deviation (offsets 0x04..0x0F are latched at the start of a
+read transfer).
+
+Where within a frame the SRC4392 takes the DIR output over into port A isn't
+given in the data sheet. Measured on 2026-12-21 at 48 kHz with a CMD 42
+locked in mode 2 on channel A, bypass set by hand (PASSTHRU, register 0x03 =
+0x29): the microphone's test signal 1 (1 kHz sine at -12 dBFS, dithered,
++/-3 LSB from one period to the next) was recorded through the bypassed path
+while the PLL target phase (offset 0x1A) moved the microphone through the
+frame, 5 s per step (`~/bench/slipsweep.py`):
+
+- Slips, i.e. the delay switching between 0 and 1 sample back and forth (tens
+  to thousands of times in 5 s), only with the phase within the frame between
+  +0.378 and +0.445 frame (about 1.4 us wide, far more than the microphone's
+  25 ns rms jitter).
+- No slip anywhere else, from +0.45 through +/-0.5 to +0.375.
+
+The AES11 window of +/-25 % around 0 thus keeps a margin of 0.13 frame
+(2.7 us at 48 kHz) to the critical zone. Whether the zone is fixed in time
+or in frames, i.e. how the margin looks at 96 and 192 kHz, is still to be
+measured; the CMD 42 only runs at 48 kHz.
+
 ## I2C register maps
 
 ### Addresses 0x70 .. 0x73 (SRC4392 passthrough)
@@ -1229,6 +1288,7 @@ Registers of a channel block, by offset from its start:
 | 0x03 | Phantom voltage, in units of 0.1 V (read-only), see "Other functions"; reading it clears PHANTOM_FAULT of the channel |
 | 0x04..0x07 | Phase relative to the transmitted blocks (calibrated), signed, little endian, in units of 1/65536 frame (read-only), see "Phase detection"; 0x80000000: invalid |
 | 0x08..0x09 | Frequency deviation, signed, little endian, in units of 0.01 ppm (read-only); 0x8000: invalid |
+| 0x0A | Measurement count: phase measurement windows completed, modulo 256, common to all channels (read-only), see "Receive path and SRC bypass" (planned) |
 | 0x0B | PLL update count, modulo 256, common to all channels (read-only) |
 | 0x0C..0x0F | PLL status (read-only): word sent (13 bits), comparator output (signed, 1/4096 period), little endian |
 | 0x10 | PLL control: bit 0 parallel instead of series controller structure, bit 1 send 8-bit words (default 0) |
@@ -1237,6 +1297,7 @@ Registers of a channel block, by offset from its start:
 | 0x16..0x17 | PLL Kd in s, unsigned Q8.8 (default 1.0) |
 | 0x18 | PLL Dmax, maximum differential gain, 1..255 (default 8) |
 | 0x1A..0x1B | PLL target phase, signed, in units of 1/65536 period (default 0) |
+| 0x20 | Receive path: bit 0 BYPASS (1: port A takes the receiver (DIR) output instead of the SRC output); read-only: bit 6 RXLOCK (the receiver is locked, as the LOCK LED shows), bit 7 bypass in effect; takes effect at the end of the transfer; see "Receive path and SRC bypass" (planned) |
 
 The PLL parameters of a channel (0x10..0x1B) take effect at the end of the
 transfer.
@@ -1329,6 +1390,7 @@ Detail bits defined so far:
 | 4..7 | 0 | CS_CHANGED: received channel status data of the channel changed | Reading channel status data of that channel (page 1, 0x00..0x2F) |
 | 4..7 | 1 | U_CHANGED: received user data of the channel changed | Reading user data of that channel (page 1, 0x40..0x6F) |
 | 4..7 | 2 | PHANTOM_FAULT: phantom voltage outside 10 V ± 0.5 V (AES42), while the controller has phantom power switched on | Reading the phantom voltage of that channel (board control, channel block offset 0x03); set again at the next measurement if the fault persists |
+| 4..7 | 3 | RXLOCK_CHANGED (planned): RXLOCK of the channel changed | Reading the receive path register of that channel (board control, channel block offset 0x20) |
 
 Which bytes count for CS_CHANGED and U_CHANGED is set by the change detection
 masks in board control (see there). After reset, the masks are 0, so no
