@@ -54,6 +54,9 @@
                 // Control processor reset: GPIO12, low = reset (flag 1 =
                 // GPIO_ACTIVE_LOW); the driver releases it at probe.
                 reset-gpios = <&gpio 12 1>;
+                // Word clock input enable ~WIEN: GPIO5, low = enabled
+                // (flag 1 = GPIO_ACTIVE_LOW); for Clock Source = Word Clock.
+                wien-gpios = <&gpio 5 1>;
                 #sound-dai-cells = <0>;
                 status = "okay";
             };

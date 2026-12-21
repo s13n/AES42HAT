@@ -7,20 +7,35 @@
  * produces MCLK, from which the HAT derives the I2S bit and word clocks.
  * The HAT is clock provider on the I2S bus, the host is consumer.
  *
- * This first version runs from the internal reference only: hw_params
- * sets MCLK to 512, 256 or 128 times the sampling rate (single, double,
- * quad rate), tells the control processor the rate factor and the MCLK
- * frequency (board control 0x02, 0x14..0x17, firmware version 5), and
- * programs the CS2000 as a frequency synthesizer from its 10 MHz
- * reference. Sampling rates are limited to 32..216 kHz (SRC4392).
+ * MCLK is 512, 256 or 128 times the sampling rate (single, double, quad
+ * rate); the driver tells the control processor the rate factor and the
+ * MCLK frequency (board control 0x02, 0x14..0x17, firmware version 5).
+ * Sampling rates are limited to 32..216 kHz (SRC4392); with the RP1 I2S
+ * driver, ALSA offers the standard rates up to 192 kHz, taken as nominal
+ * rates: the actual rate follows the clock source.
  *
- * The optional reset-gpios property names the control processor's reset
- * (GPIO12 on the Pi, active low); the driver releases it at probe and waits
- * for the firmware. While the driver holds it, ISP flashing through the UART
- * needs the driver unbound first; SWD flashing is unaffected.
+ * The mixer control "Clock Source" selects the clock source:
+ * - Internal: the CS2000 synthesizes MCLK from its 10 MHz reference;
+ *   hw_params sets the sampling rate.
+ * - AES A..D: the recovered clock (RXCKO, divided by 8) of the channel's
+ *   receiver drives RCLK, the CS2000's CLK_IN, and the CS2000 locks MCLK to
+ *   it (hybrid PLL mode); falls back to the reference without CLK_IN.
+ * - Word Clock: the word clock input J94 drives RCLK (wien-gpios).
+ * With an external source the sampling rate is the nominal rate nearest to
+ * the received one (within 4 %), and streams can only open at that rate.
+ * The source can't change while a stream is open. "External Rate" shows
+ * the nominal rate of an external source (0: internal), "Clock Locked" the
+ * lock state of the CS2000.
+ *
+ * Optional GPIOs: reset-gpios is the control processor's reset (GPIO12 on
+ * the Pi, active low), released at probe; while the driver holds it, ISP
+ * flashing through the UART needs the driver unbound first (SWD flashing
+ * is unaffected). wien-gpios enables the word clock input (GPIO5, active
+ * low); without it, Word Clock can't be selected.
  *
  * Register descriptions: fw/Readme.md of the AES42HAT repository
- * ("Address 0x74 (Board control)"), CS2000-CP data sheet DS761.
+ * ("Address 0x74 (Board control)"), CS2000-CP data sheet DS761, SRC4392
+ * data sheet SBFS029D.
  */
 
 #include <linux/delay.h>
@@ -30,6 +45,8 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/unaligned.h>
+#include <sound/control.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
@@ -38,85 +55,85 @@
 #define CTL_VERSION		0x01
 #define CTL_RATE		0x02	/* bits 1..0 rate factor, bit 6 rejected, bit 7 WCLK running */
 #define CTL_RATE_REJECTED	0x40
+#define CTL_RCLK		0x03	/* bits 2..0 channel + 1 driving RCLK, bits 5..4 RXCKOD, bit 7 in effect */
+#define CTL_RCLK_APPLIED	0x80
 #define CTL_MCLK		0x14	/* 4 bytes, Hz, little endian */
+#define CTL_MEAS		0x20	/* write: gate in 10 ms; read: status */
+#define CTL_MEAS_BUSY		0x80
+#define CTL_MEAS_VALID		0x40
+#define CTL_MEAS_RES		0x21	/* 15 bytes of results */
+#define CTL_CHANNEL(n)		(0x40 + 0x30 * (n))
+#define CTL_CH_PHASE		0x04	/* 4 bytes, 0x80000000 when invalid */
 #define CTL_MIN_VERSION		5
+#define SRC_ADDR(n)		(0x70 + (n))	/* SRC4392 register access through the controller */
+#define SRC_RXSTAT1		0x13	/* bits 1..0 RXCKR: 1, 2, 3 = PLL2 output 128, 256, 512 fs */
 
 /* CS2000 registers (I2C 0x4f) */
 #define CS2000_ADDR		0x4f
 #define CS2000_INCR		0x80	/* auto increment of the map address */
 #define CS2000_DEVCTRL		0x02	/* bit 7 Unlock */
-#define CS2000_DEVCFG1		0x03
-#define CS2000_DEVCFG2		0x04
+#define CS2000_DEVCFG1		0x03	/* bits 7..5 RModSel, 4..3 RSel, 2..1 AuxOutSrc, 0 EnDevCfg1 */
+#define CS2000_DEVCFG2		0x04	/* bits 2..1 LockClk, 0 FracNSrc */
 #define CS2000_GLOBAL		0x05	/* bit 3 Freeze, bit 0 EnDevCfg2 */
-#define CS2000_RATIO0		0x06	/* 4 bytes, big endian */
-#define CS2000_FUNC1		0x16
-#define CS2000_FUNC2		0x17
+#define CS2000_RATIO(n)		(0x06 + 4 * (n))	/* 4 bytes, big endian */
+#define CS2000_FUNC1		0x16	/* bit 7 ClkSkipEn, bits 4..3 RefClkDiv */
+#define CS2000_FUNC2		0x17	/* bit 4 ClkOutUnl, bit 3 LFRatioCfg (12.20) */
+#define CS2000_FUNC3		0x1e	/* bits 6..4 ClkIn_BW */
 #define CS2000_UNLOCK		0x80
+#define CS2000_AUX_REF		0x00	/* AuxOutSrc: reference (ACLK for the controller) */
+#define CS2000_AUX_CLKIN	0x02	/* AuxOutSrc: CLK_IN, for measuring RCLK */
 
 #define AES42HAT_REF_HZ		10000000	/* CS2000 timing reference (crystal or 10 MHz input) */
 #define AES42HAT_RATE_MIN	32000
 #define AES42HAT_RATE_MAX	216000		/* SRC4392: MCLK at most 27.7 MHz, 128 fs */
+#define AES42HAT_RXCKOD		8		/* RXCKO divider for AES sources: phase-exact lock */
+#define AES42HAT_SNAP_PPM	40000		/* nominal rate window, 4 % */
+
+enum aes42hat_source {
+	SRC_INTERNAL, SRC_AES_A, SRC_AES_B, SRC_AES_C, SRC_AES_D, SRC_WORDCLOCK,
+};
+
+static const char * const aes42hat_source_texts[] = {
+	"Internal", "AES A", "AES B", "AES C", "AES D", "Word Clock",
+};
+
+static const unsigned int aes42hat_nominal_rates[] = {
+	32000, 44100, 48000, 64000, 88200, 96000, 128000, 176400, 192000,
+};
 
 struct aes42hat {
 	struct i2c_client *ctl;		/* control processor, board control */
 	struct i2c_client *cs2000;	/* clock synthesizer */
 	struct gpio_desc *reset;	/* control processor reset, optional */
+	struct gpio_desc *wien;		/* word clock input enable, optional */
 	struct mutex lock;		/* serializes clock changes */
-	unsigned int mclk;		/* MCLK in effect, Hz, 0 = unknown */
+	unsigned int rate;		/* nominal sampling rate in effect */
+	unsigned int mclk;		/* nominal MCLK in effect, Hz, 0 = unknown */
 	u8 factor;			/* rate factor in effect: 1 single, 2 double, 3 quad */
+	enum aes42hat_source source;
+	unsigned int ext_rate;		/* nominal rate of the external source, 0 internal */
+	int streams;			/* open substreams */
 };
 
-static int cs2000_write(struct aes42hat *hat, u8 reg, u8 val)
+static unsigned int rate_mult(unsigned int rate)
 {
-	return i2c_smbus_write_byte_data(hat->cs2000, reg, val);
+	return rate <= 54000 ? 512 : rate <= 108000 ? 256 : 128;
 }
 
-/*
- * Frequency synthesizer from the timing reference: MCLK = ratio * ref,
- * ratio in 12.20 format, R-Mod 1. The register values besides the ratio are
- * the ones the bench script CS2000.sh used: AuxOutSrc = reference (ACLK for
- * the control processor), ClkOutUnl = 1 (MCLK keeps running while the PLL
- * locks), AuxLockCfg = 1. A change of the ratio makes the CS2000 lose lock
- * and acquire it again (data sheet 5.6.2): fine at a rate change.
- */
-static int cs2000_set_mclk(struct aes42hat *hat, unsigned int mclk)
+static u8 rate_factor(unsigned int rate)
 {
-	u32 ratio = (u32)div_u64(((u64)mclk << 20) + AES42HAT_REF_HZ / 2, AES42HAT_REF_HZ);
-	u8 buf[4] = { ratio >> 24, ratio >> 16, ratio >> 8, ratio };
-	int ret, i;
+	unsigned int mult = rate_mult(rate);
 
-	ret = cs2000_write(hat, CS2000_GLOBAL, 0x09);			/* Freeze, EnDevCfg2 */
-	if (!ret)
-		ret = i2c_smbus_write_i2c_block_data(hat->cs2000, CS2000_RATIO0 | CS2000_INCR,
-						     sizeof(buf), buf);
-	if (!ret)
-		ret = cs2000_write(hat, CS2000_DEVCFG1, 0x01);		/* R-Mod 1, Ratio 0, EnDevCfg1 */
-	if (!ret)
-		ret = cs2000_write(hat, CS2000_DEVCFG2, 0x00);		/* static ratio, no CLK_IN */
-	if (!ret)
-		ret = cs2000_write(hat, CS2000_FUNC1, 0x10);
-	if (!ret)
-		ret = cs2000_write(hat, CS2000_FUNC2, 0x10);
-	if (!ret)
-		ret = cs2000_write(hat, CS2000_GLOBAL, 0x01);		/* unfreeze */
-	if (ret)
-		return ret;
+	return mult == 512 ? 1 : mult == 256 ? 2 : 3;
+}
 
-	/* PLL lock time from the reference: 1..3 ms (data sheet); Unlock is sticky */
-	for (i = 0; i < 50; i++) {
-		usleep_range(2000, 3000);
-		ret = i2c_smbus_read_byte_data(hat->cs2000, CS2000_DEVCTRL);
-		if (ret < 0)
-			return ret;
-		if (!(ret & CS2000_UNLOCK)) {
-			ret = i2c_smbus_read_byte_data(hat->cs2000, CS2000_DEVCTRL);
-			if (ret < 0)
-				return ret;
-			if (!(ret & CS2000_UNLOCK))
-				return 0;
-		}
-	}
-	return -ETIMEDOUT;
+/* --- control processor ------------------------------------------------- */
+
+static int ctl_read(struct aes42hat *hat, u8 reg, u8 *buf, int n)
+{
+	int ret = i2c_smbus_read_i2c_block_data(hat->ctl, reg, n, buf);
+
+	return ret < 0 ? ret : ret == n ? 0 : -EIO;
 }
 
 /* Tell the control processor the MCLK frequency and the rate factor. */
@@ -136,39 +153,445 @@ static int ctl_set_clock(struct aes42hat *hat, u8 factor, unsigned int mclk)
 	return (ret & CTL_RATE_REJECTED) ? -EINVAL : 0;
 }
 
-static int aes42hat_set_rate(struct aes42hat *hat, unsigned int rate)
+/*
+ * Select the driver of RCLK: channel (0..3) RXCKO, or none (-1). The word
+ * clock input buffer goes off first and comes on (wordclock) only once no
+ * receiver drives RCLK any more: never two drivers on RCLK.
+ */
+static int ctl_select_rclk(struct aes42hat *hat, int channel, bool wordclock)
 {
-	unsigned int mult = rate <= 54000 ? 512 : rate <= 108000 ? 256 : 128;
-	u8 factor = mult == 512 ? 1 : mult == 256 ? 2 : 3;
-	unsigned int mclk = rate * mult;
+	u8 val = (channel >= 0 ? channel + 1 : 0) | (3 << 4);	/* RXCKOD 8 */
+	int ret, i;
+
+	if (hat->wien)
+		gpiod_set_value_cansleep(hat->wien, 0);
+	ret = i2c_smbus_write_byte_data(hat->ctl, CTL_RCLK, val);
+	if (ret)
+		return ret;
+	for (i = 0; i < 100; i++) {
+		ret = i2c_smbus_read_byte_data(hat->ctl, CTL_RCLK);
+		if (ret < 0)
+			return ret;
+		if (ret & CTL_RCLK_APPLIED)
+			break;
+		usleep_range(5000, 6000);
+	}
+	if (!(ret & CTL_RCLK_APPLIED))
+		return -ETIMEDOUT;
+	if (wordclock && hat->wien)
+		gpiod_set_value_cansleep(hat->wien, 1);
+	return 0;
+}
+
+/* True if the controller's phase meter sees blocks from the channel's receiver. */
+static int ctl_channel_receiving(struct aes42hat *hat, int channel)
+{
+	u8 buf[4];
+	int ret = ctl_read(hat, CTL_CHANNEL(channel) + CTL_CH_PHASE, buf, sizeof(buf));
+
+	if (ret)
+		return ret;
+	return !(buf[0] == 0 && buf[1] == 0 && buf[2] == 0 && buf[3] == 0x80);
+}
+
+/* RXCKR of the channel's receiver: PLL2 output in multiples of the received rate. */
+static int src_rxckr_mult(struct aes42hat *hat, int channel)
+{
+	u8 page[2] = { 0x7f, 0x00 }, reg = SRC_RXSTAT1, val;
+	struct i2c_msg sel = { .addr = SRC_ADDR(channel), .len = 2, .buf = page };
+	struct i2c_msg msgs[2] = {
+		{ .addr = SRC_ADDR(channel), .len = 1, .buf = &reg },
+		{ .addr = SRC_ADDR(channel), .flags = I2C_M_RD, .len = 1, .buf = &val },
+	};
+	int ret;
+
+	ret = i2c_transfer(hat->ctl->adapter, &sel, 1);
+	if (ret == 1)
+		ret = i2c_transfer(hat->ctl->adapter, msgs, 2);
+	if (ret < 0)
+		return ret;
+	if (ret != 2)
+		return -EIO;
+	switch (val & 0x03) {	/* data sheet, register 0x13 */
+	case 1: return 128;
+	case 2: return 256;
+	case 3: return 512;
+	default: return -EAGAIN;	/* rate not determined yet */
+	}
+}
+
+/* --- clock synthesizer ------------------------------------------------- */
+
+static int cs2000_write(struct aes42hat *hat, u8 reg, u8 val)
+{
+	return i2c_smbus_write_byte_data(hat->cs2000, reg, val);
+}
+
+static int cs2000_write_ratio(struct aes42hat *hat, int n, u32 rud)
+{
+	u8 buf[4] = { rud >> 24, rud >> 16, rud >> 8, rud };
+
+	return i2c_smbus_write_i2c_block_data(hat->cs2000, CS2000_RATIO(n) | CS2000_INCR,
+					      sizeof(buf), buf);
+}
+
+/* 12.20 representation of num / den, R-Mod 1 */
+static u32 cs2000_rud(u64 num, u64 den)
+{
+	return (u32)div64_u64((num << 20) + den / 2, den);
+}
+
+/* Wait for lock; Unlock is sticky until read, so two clean reads in a row. */
+static int cs2000_wait_lock(struct aes42hat *hat, unsigned int timeout_ms)
+{
+	unsigned int t;
+	int ret, good = 0;
+
+	for (t = 0; t < timeout_ms; t += 5) {
+		usleep_range(5000, 6000);
+		ret = i2c_smbus_read_byte_data(hat->cs2000, CS2000_DEVCTRL);
+		if (ret < 0)
+			return ret;
+		good = (ret & CS2000_UNLOCK) ? 0 : good + 1;
+		if (good >= 2)
+			return 0;
+	}
+	return -ETIMEDOUT;
+}
+
+static int cs2000_locked(struct aes42hat *hat)
+{
+	int a = i2c_smbus_read_byte_data(hat->cs2000, CS2000_DEVCTRL);
+	int b = i2c_smbus_read_byte_data(hat->cs2000, CS2000_DEVCTRL);
+
+	if (a < 0)
+		return a;
+	if (b < 0)
+		return b;
+	return !(b & CS2000_UNLOCK);
+}
+
+/*
+ * Program the CS2000: as frequency synthesizer from the reference
+ * (clkin_num == 0), or in hybrid PLL mode with MCLK = clkin_num / clkin_den
+ * times CLK_IN, the static ratio as fallback without CLK_IN. A change of
+ * the ratio makes the CS2000 lose lock and acquire it again (data sheet
+ * 5.6.2): fine at a clock change, never done while steering.
+ */
+static int cs2000_setup(struct aes42hat *hat, unsigned int mclk, u64 clkin_num, u64 clkin_den,
+			unsigned int clkin_hz)
+{
+	bool hybrid = clkin_num != 0;
+	int ret;
+
+	ret = cs2000_write(hat, CS2000_GLOBAL, 0x09);			/* Freeze, EnDevCfg2 */
+	if (!ret)
+		ret = cs2000_write_ratio(hat, 0, cs2000_rud(mclk, AES42HAT_REF_HZ));
+	if (!ret && hybrid)
+		ret = cs2000_write_ratio(hat, 1, cs2000_rud(clkin_num, clkin_den));
+	if (!ret && hybrid)
+		ret = cs2000_write(hat, CS2000_FUNC3, 0x00);		/* ClkIn_BW 1 Hz */
+	if (!ret)	/* RefClkDiv as before; clock skipping for CLK_IN below 80 kHz */
+		ret = cs2000_write(hat, CS2000_FUNC1, 0x10 | (hybrid && clkin_hz < 80000 ? 0x80 : 0));
+	if (!ret)	/* ClkOutUnl: MCLK keeps running while locking; CLK_IN ratio in 12.20 */
+		ret = cs2000_write(hat, CS2000_FUNC2, 0x18);
+	if (!ret)	/* R-Mod 1, Ratio 0 static, AuxOutSrc reference */
+		ret = cs2000_write(hat, CS2000_DEVCFG1, CS2000_AUX_REF | 0x01);
+	if (!ret)	/* LockClk 1 + FracNSrc dynamic for CLK_IN, else static */
+		ret = cs2000_write(hat, CS2000_DEVCFG2, hybrid ? 0x03 : 0x00);
+	if (!ret)
+		ret = cs2000_write(hat, CS2000_GLOBAL, 0x01);		/* unfreeze */
+	if (ret)
+		return ret;
+	/* from the reference 1..3 ms; from CLK_IN 100..200 periods, plus the loop */
+	return cs2000_wait_lock(hat, hybrid ? 1000 + 300000 / max(clkin_hz, 300u) : 250);
+}
+
+/*
+ * Measure RCLK with the control processor: its CLKOUT counts ACLK, which
+ * the CS2000 switches to CLK_IN for the measurement. The result is relative
+ * to the transmit frame rate, i.e. to the nominal rate in effect from the
+ * reference. Returns Hz or a negative error.
+ */
+static long long aes42hat_measure_rclk(struct aes42hat *hat)
+{
+	u8 r[15];
+	u32 cycles, ticks, ref_ticks;
+	u16 ref_blocks;
+	int ret, ret2, i;
+
+	ret = cs2000_write(hat, CS2000_DEVCFG1, CS2000_AUX_CLKIN | 0x01);
+	if (ret)
+		return ret;
+	ret = i2c_smbus_write_byte_data(hat->ctl, CTL_MEAS, 10);	/* gate 100 ms */
+	for (i = 0; !ret && i < 100; i++) {
+		msleep(20);
+		ret = i2c_smbus_read_byte_data(hat->ctl, CTL_MEAS);
+		if (ret >= 0 && !(ret & CTL_MEAS_BUSY))
+			break;
+		if (ret >= 0)
+			ret = 0;
+	}
+	ret2 = cs2000_write(hat, CS2000_DEVCFG1, CS2000_AUX_REF | 0x01);
+	if (ret < 0)
+		return ret;
+	if (ret2)
+		return ret2;
+	if (ret & CTL_MEAS_BUSY)
+		return -ETIMEDOUT;
+	if (!(ret & CTL_MEAS_VALID))
+		return -ENOLINK;	/* no signal, or too slow */
+	ret = ctl_read(hat, CTL_MEAS_RES, r, sizeof(r));
+	if (ret)
+		return ret;
+	ref_blocks = r[1] | r[2] << 8;
+	cycles = get_unaligned_le32(&r[3]);
+	ticks = get_unaligned_le32(&r[7]);
+	ref_ticks = get_unaligned_le32(&r[11]);
+	if (!ref_blocks || !ticks)
+		return -EIO;
+	/* RCLK = cycles / ticks * ref_ticks / (ref_blocks * 192) * rate */
+	return div64_u64((u64)cycles * ref_ticks * hat->rate, (u64)ticks * ref_blocks * 192);
+}
+
+static unsigned int aes42hat_nominal(long long hz)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(aes42hat_nominal_rates); i++) {
+		long long n = aes42hat_nominal_rates[i];
+
+		if (abs(hz - n) * 1000000 <= n * AES42HAT_SNAP_PPM)
+			return n;
+	}
+	return 0;
+}
+
+/* --- clock management -------------------------------------------------- */
+
+/* Internal clock: CS2000 from the reference, rate set by the caller. */
+static int aes42hat_set_internal(struct aes42hat *hat, unsigned int rate)
+{
+	unsigned int mclk = rate * rate_mult(rate);
+	u8 factor = rate_factor(rate);
 	struct device *dev = &hat->ctl->dev;
 	int ret;
 
-	if (rate < AES42HAT_RATE_MIN || rate > AES42HAT_RATE_MAX)
-		return -EINVAL;
-
-	mutex_lock(&hat->lock);
-	if (mclk == hat->mclk && factor == hat->factor) {
-		mutex_unlock(&hat->lock);
-		return 0;
-	}
 	ret = ctl_set_clock(hat, factor, mclk);
 	if (ret) {
 		dev_err(dev, "control processor refused %u Hz (MCLK %u Hz): %d\n", rate, mclk, ret);
-		goto out;
+		return ret;
 	}
-	ret = cs2000_set_mclk(hat, mclk);
+	ret = cs2000_setup(hat, mclk, 0, 1, 0);
 	if (ret) {
 		dev_err(dev, "clock synthesizer: MCLK %u Hz failed: %d\n", mclk, ret);
 		hat->mclk = 0;
-		goto out;
+		return ret;
 	}
+	hat->rate = rate;
 	hat->mclk = mclk;
 	hat->factor = factor;
-	dev_dbg(dev, "%u Hz: MCLK %u Hz, rate factor %u\n", rate, mclk, factor);
+	dev_dbg(dev, "internal %u Hz: MCLK %u Hz, rate factor %u\n", rate, mclk, factor);
+	return 0;
+}
+
+/* Lock to an external source; called with hat->lock held. */
+static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src)
+{
+	struct device *dev = &hat->ctl->dev;
+	int channel = src == SRC_WORDCLOCK ? -1 : src - SRC_AES_A;
+	unsigned int nominal, mclk, rx_mult = 0;
+	u64 num, den;
+	long long rclk, fs;
+	int ret;
+
+	if (src == SRC_WORDCLOCK && !hat->wien)
+		return -ENODEV;
+	/* Measure against the reference: start from the internal clock */
+	ret = aes42hat_set_internal(hat, hat->rate ?: 48000);
+	if (ret)
+		return ret;
+	if (channel >= 0) {
+		ret = ctl_channel_receiving(hat, channel);
+		if (ret <= 0) {
+			dev_info(dev, "%s: no signal\n", aes42hat_source_texts[src]);
+			return ret ?: -ENOLINK;
+		}
+	}
+	ret = ctl_select_rclk(hat, channel, src == SRC_WORDCLOCK);
+	if (ret)
+		return ret;
+	msleep(20);
+	rclk = aes42hat_measure_rclk(hat);
+	if (rclk <= 0) {
+		dev_info(dev, "%s: no RCLK (%lld)\n", aes42hat_source_texts[src], rclk);
+		return rclk ?: -ENOLINK;
+	}
+	if (channel >= 0) {
+		ret = src_rxckr_mult(hat, channel);
+		if (ret < 0) {
+			dev_info(dev, "%s: receiver rate not determined (%d)\n",
+				 aes42hat_source_texts[src], ret);
+			return ret;
+		}
+		rx_mult = ret;
+		fs = rclk * AES42HAT_RXCKOD / rx_mult;
+	} else {
+		fs = rclk;
+	}
+	nominal = aes42hat_nominal(fs);
+	if (!nominal) {
+		dev_info(dev, "%s: %lld Hz matches no nominal rate\n", aes42hat_source_texts[src], fs);
+		return -ERANGE;
+	}
+	mclk = nominal * rate_mult(nominal);
+	/* MCLK / RCLK: mult * RXCKOD / rx_mult for AES, mult for the word clock */
+	num = channel >= 0 ? (u64)rate_mult(nominal) * AES42HAT_RXCKOD : rate_mult(nominal);
+	den = channel >= 0 ? rx_mult : 1;
+	ret = ctl_set_clock(hat, rate_factor(nominal), mclk);
+	if (ret)
+		return ret;
+	ret = cs2000_setup(hat, mclk, num, den, (unsigned int)rclk);
+	if (ret) {
+		dev_err(dev, "%s: clock synthesizer didn't lock: %d\n", aes42hat_source_texts[src], ret);
+		return ret;
+	}
+	hat->rate = nominal;
+	hat->mclk = mclk;
+	hat->factor = rate_factor(nominal);
+	hat->ext_rate = nominal;
+	dev_info(dev, "%s: %lld Hz received, nominal %u Hz, MCLK = %llu/%llu x RCLK (%lld Hz)\n",
+		 aes42hat_source_texts[src], fs, nominal, num, den, rclk);
+	return 0;
+}
+
+static int aes42hat_set_source(struct aes42hat *hat, enum aes42hat_source src)
+{
+	int ret;
+
+	mutex_lock(&hat->lock);
+	if (hat->streams) {
+		ret = -EBUSY;
+		goto out;
+	}
+	if (src == SRC_INTERNAL) {
+		ret = ctl_select_rclk(hat, -1, false);
+		if (!ret)
+			ret = aes42hat_set_internal(hat, hat->rate ?: 48000);
+	} else {
+		ret = aes42hat_lock_external(hat, src);
+		if (ret) {	/* back to the internal clock */
+			ctl_select_rclk(hat, -1, false);
+			aes42hat_set_internal(hat, hat->rate ?: 48000);
+		}
+	}
+	if (!ret)
+		hat->source = src;
+	else
+		hat->source = SRC_INTERNAL;
+	if (hat->source == SRC_INTERNAL)
+		hat->ext_rate = 0;
 out:
 	mutex_unlock(&hat->lock);
 	return ret;
+}
+
+/* --- mixer controls ------------------------------------------------------ */
+
+static struct aes42hat *kctl_hat(struct snd_kcontrol *kcontrol)
+{
+	return snd_soc_component_get_drvdata(snd_kcontrol_chip(kcontrol));
+}
+
+static int aes42hat_source_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	uc->value.enumerated.item[0] = kctl_hat(kcontrol)->source;
+	return 0;
+}
+
+static int aes42hat_source_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	unsigned int src = uc->value.enumerated.item[0];
+	int ret;
+
+	if (src >= ARRAY_SIZE(aes42hat_source_texts))
+		return -EINVAL;
+	ret = aes42hat_set_source(hat, src);
+	return ret ?: 1;
+}
+
+static int aes42hat_ext_rate_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = 1;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = AES42HAT_RATE_MAX;
+	return 0;
+}
+
+static int aes42hat_ext_rate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	uc->value.integer.value[0] = kctl_hat(kcontrol)->ext_rate;
+	return 0;
+}
+
+static int aes42hat_locked_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	int ret = cs2000_locked(kctl_hat(kcontrol));
+
+	if (ret < 0)
+		return ret;
+	uc->value.integer.value[0] = ret;
+	return 0;
+}
+
+static SOC_ENUM_SINGLE_EXT_DECL(aes42hat_source_enum, aes42hat_source_texts);
+
+static const struct snd_kcontrol_new aes42hat_controls[] = {
+	SOC_ENUM_EXT("Clock Source", aes42hat_source_enum, aes42hat_source_get, aes42hat_source_put),
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "External Rate",
+		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
+		.info = aes42hat_ext_rate_info,
+		.get = aes42hat_ext_rate_get,
+	},
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Clock Locked",
+		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
+		.info = snd_ctl_boolean_mono_info,
+		.get = aes42hat_locked_get,
+	},
+};
+
+/* --- DAI ----------------------------------------------------------------- */
+
+static int aes42hat_startup(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
+{
+	struct aes42hat *hat = snd_soc_component_get_drvdata(dai->component);
+	int ret = 0;
+
+	mutex_lock(&hat->lock);
+	if (hat->source != SRC_INTERNAL)	/* the external source sets the rate */
+		ret = snd_pcm_hw_constraint_single(substream->runtime, SNDRV_PCM_HW_PARAM_RATE,
+						   hat->ext_rate);
+	if (ret >= 0) {
+		hat->streams++;
+		ret = 0;
+	}
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+static void aes42hat_shutdown(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
+{
+	struct aes42hat *hat = snd_soc_component_get_drvdata(dai->component);
+
+	mutex_lock(&hat->lock);
+	hat->streams--;
+	mutex_unlock(&hat->lock);
 }
 
 static int aes42hat_hw_params(struct snd_pcm_substream *substream,
@@ -176,8 +599,18 @@ static int aes42hat_hw_params(struct snd_pcm_substream *substream,
 			      struct snd_soc_dai *dai)
 {
 	struct aes42hat *hat = snd_soc_component_get_drvdata(dai->component);
+	unsigned int rate = params_rate(params);
+	int ret = 0;
 
-	return aes42hat_set_rate(hat, params_rate(params));
+	if (rate < AES42HAT_RATE_MIN || rate > AES42HAT_RATE_MAX)
+		return -EINVAL;
+	mutex_lock(&hat->lock);
+	if (hat->source != SRC_INTERNAL)
+		ret = rate == hat->ext_rate ? 0 : -EINVAL;
+	else if (rate != hat->rate || !hat->mclk)
+		ret = aes42hat_set_internal(hat, rate);
+	mutex_unlock(&hat->lock);
+	return ret;
 }
 
 static int aes42hat_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
@@ -193,6 +626,8 @@ static int aes42hat_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
 }
 
 static const struct snd_soc_dai_ops aes42hat_dai_ops = {
+	.startup = aes42hat_startup,
+	.shutdown = aes42hat_shutdown,
 	.hw_params = aes42hat_hw_params,
 	.set_fmt = aes42hat_set_fmt,
 };
@@ -225,8 +660,12 @@ static struct snd_soc_dai_driver aes42hat_dai = {
 
 static const struct snd_soc_component_driver aes42hat_component = {
 	.name = "aes42hat",
+	.controls = aes42hat_controls,
+	.num_controls = ARRAY_SIZE(aes42hat_controls),
 	.endianness = 1,
 };
+
+/* --- probe --------------------------------------------------------------- */
 
 static int aes42hat_probe(struct i2c_client *client)
 {
@@ -241,8 +680,11 @@ static int aes42hat_probe(struct i2c_client *client)
 	mutex_init(&hat->lock);
 	i2c_set_clientdata(client, hat);
 
-	/* Release the control processor from reset (deasserted = high), then
-	 * give its firmware time to start: it answers I2C within a few ms. */
+	/* Word clock input off (deasserted); released from reset, the control
+	 * processor's firmware answers I2C within a few ms. */
+	hat->wien = devm_gpiod_get_optional(dev, "wien", GPIOD_OUT_LOW);
+	if (IS_ERR(hat->wien))
+		return dev_err_probe(dev, PTR_ERR(hat->wien), "word clock enable GPIO\n");
 	hat->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(hat->reset))
 		return dev_err_probe(dev, PTR_ERR(hat->reset), "reset GPIO\n");
@@ -266,8 +708,10 @@ static int aes42hat_probe(struct i2c_client *client)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "clock synthesizer not responding\n");
 
-	/* Start at 48 kHz, as the bench setup did */
-	ret = aes42hat_set_rate(hat, 48000);
+	/* Start from the internal clock at 48 kHz, no receiver on RCLK */
+	ret = ctl_select_rclk(hat, -1, false);
+	if (!ret)
+		ret = aes42hat_set_internal(hat, 48000);
 	if (ret)
 		return dev_err_probe(dev, ret, "initial clock setup failed\n");
 
