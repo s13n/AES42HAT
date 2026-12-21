@@ -70,6 +70,49 @@ FTM1 drives MODA..MODD. CH1 can use pin P0_18 (MISO), P1_2 (~CSC) or P0_16
   The RCLK frequency measurement already works without CH1 (pin interrupt →
   DMA copies the FTM0 count).
 
+### Pin plan for the dedicated PPS input
+
+The PPS needs one of the FTM0 CH1 pins. Two of them carry SPI0 functions that
+the switch matrix can move to any digital pin:
+
+- P0_18: SPI0_MISO, the shared data line from the four SRC4392.
+- P1_2: SPI0_SSEL2 (~CSC), the hardware chip select of transceiver C.
+
+P0_16 carries MODB (FTM1 CH1), which can only move to P1_9.
+
+Two digital pins can be recovered to take over MISO or ~CSC:
+
+1. **PIO0_9 (TP9).** It only carries CLKOUT for the RCLK measurement. The pin
+   interrupt sees CLKOUT just as well on the unbonded PIO1_11 (tested, see
+   fw/Readme.md), so the measurement doesn't need the pin. This is the TP9 ↔
+   MISO swap, but the freed P0_18 takes the PPS instead of the divided ACLK.
+2. **PIO0_8.** It becomes free if the MCLK → XTALIN path (R92, R90, C90) is
+   dropped. As a digital pin, PIO0_8 is 5 V tolerant with configurable
+   hysteresis; it is not 5 V tolerant only in oscillator mode.
+
+Proposal: move MISO to PIO0_9 and put the PPS on P0_18. Dropping the MCLK
+path frees PIO0_8 as well, for example for selecting the PPS source. PIO0_8
+and PIO0_9 carry oscillator circuitry in the pad; as digital pins the
+datasheet doesn't restrict them, but check the layout for MISO, which comes
+from four chips.
+
+The MCLK → XTALIN path (MCLK → R92 3k9 → R90 3k9 to ground → C90 100 pF →
+PIO0_8) does work: datasheet section 14.2.2, "target mode". Measured
+2026-12-21:
+
+| Setting | MCLK / frame rate (expected 512) |
+|---|---|
+| Oscillator on, BYPASS = 0, FREQRANGE = 15..25 MHz | 511.999991 (exact) |
+| BYPASS = 1, as the firmware presets | 511.99967 (−0.64 ppm, edges missed) |
+
+Notes on the path:
+
+- The firmware doesn't use MCLK; the system oscillator is powered down.
+- EXTCLKSEL can select either the system oscillator (MCLK) or CLKIN (ACLK),
+  never both. So MCLK would only be usable at the expense of ACLK.
+- If the path is kept: the divider gives about 1.65 V swing, above the
+  recommended 0.28..1.4 V. With R90 = 2k7 it would be about 1.35 V.
+
 ## Wordclock input J94
 
 - **Add hysteresis.** The SN74LV1T125 switches at about 1.1 V at J94 without
