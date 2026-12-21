@@ -1,0 +1,256 @@
+#!/usr/bin/python3
+"""aes42hat-ptpd: lock the AES42HAT to PTP time.
+
+With the mixer control "Clock Source" at "PTP", the driver lets the Pi's
+GPCLK2 drive RCLK at the sampling rate and locks the clock synthesizer to it.
+This daemon steers GPCLK2 so that the transmit blocks line up with the PTP
+time grid:
+
+  PTP daemon (ptp4l, or PTP++ with -s) steers the PHC (--phc, default the
+  MAC's /dev/ptp1) -> BLS edges (GPIO13, fs/192), timestamped by the kernel
+  in CLOCK_REALTIME, mapped into PHC time (PTP_SYS_OFFSET_EXTENDED, 10 Hz,
+  robust line fit over 3 s) -> phase error = median position of the edges
+  on the grid of whole blocks since the PTP epoch -> PI controller (time
+  constant --tau, pull-in limited to 50 ppm) -> fractional divider of GPCLK2
+  (RP1, 16 fraction bits, written through /dev/mem).
+
+The nominal divider comes from the clock framework (parent rate / nominal
+sampling rate from the mixer control "Sample Rate"), so a rate change by an
+application is followed. The daemon only acts while "Clock Source" is PTP;
+when it stops it restores the nominal divider. Runs as root.
+
+Measured on a CM5 (2026-12-21): pull-in from 1.4 ms in about 50 s, then
+about 0.2 us rms phase error against PTP time (the servo's own view).
+"""
+
+import argparse, fcntl, mmap, os, re, signal, statistics, struct, subprocess, sys, threading, time
+
+# RP1 clocks block (/dev/mem), GPCLK2 registers, see drivers/clk/clk-rp1.c
+RP1_CLOCKS = 0x1f00018000
+GP2_DIV_INT, GP2_DIV_FRAC = 0x198, 0x19c
+CLK_DEBUGFS = '/sys/kernel/debug/clk/clk_gp2'
+
+# PTP_SYS_OFFSET_EXTENDED: _IOWR('=', 9, struct ptp_sys_offset_extended), 25 x 3 ptp_clock_time
+PTP_SZ = 16 + 25 * 3 * 16
+PTP_IOC = (3 << 30) | (PTP_SZ << 16) | (ord('=') << 8) | 9
+PHC_SAMPLES = 5
+
+PULL_IN_LIMIT = 50e-6       # fractional frequency of the proportional term
+CORR_LIMIT = 200e-6         # total correction
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+class Gpclk2:
+    """Fractional divider of RP1 GPCLK2."""
+    def __init__(self):
+        fd = os.open('/dev/mem', os.O_RDWR | os.O_SYNC)
+        self.m = mmap.mmap(fd, 0x1000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=RP1_CLOCKS)
+        os.close(fd)
+
+    def set_div(self, div):
+        i = int(div)
+        f = round((div - i) * 65536)
+        if f == 65536:
+            i, f = i + 1, 0
+        struct.pack_into('<I', self.m, GP2_DIV_INT, i)
+        struct.pack_into('<I', self.m, GP2_DIV_FRAC, f << 16)
+
+    @staticmethod
+    def parent_rate():
+        with open(CLK_DEBUGFS + '/clk_parent') as f:
+            parent = f.read().split()[0]
+        with open(f'/sys/kernel/debug/clk/{parent}/clk_rate') as f:
+            return int(f.read())
+
+
+class Mixer:
+    def __init__(self, card):
+        self.card = card
+
+    def get(self, name):
+        r = subprocess.run(['amixer', '-c', self.card, 'cget', f'name={name}'], capture_output=True, text=True)
+        m = re.search(r': values=(\S+)', r.stdout)
+        if not m:
+            return None
+        v = m.group(1)
+        return int(v) if v.lstrip('-').isdigit() else v
+
+    def items(self, name):
+        r = subprocess.run(['amixer', '-c', self.card, 'cget', f'name={name}'], capture_output=True, text=True)
+        return dict((int(i), t) for i, t in re.findall(r"Item #(\d+) '([^']*)'", r.stdout))
+
+
+class Edges(threading.Thread):
+    """BLS rising edges, CLOCK_REALTIME timestamps from the GPIO character device."""
+    def __init__(self, line):
+        super().__init__(daemon=True)
+        self.p = subprocess.Popen(['stdbuf', '-oL', 'gpiomon', '--event-clock', 'realtime', '-e', 'rising',
+                                   '--format', '%S', line], stdout=subprocess.PIPE, text=True)
+        self.buf, self.lock = [], threading.Lock()
+
+    def run(self):
+        for line in self.p.stdout:
+            try:
+                t = float(line)
+            except ValueError:
+                continue
+            with self.lock:
+                self.buf.append(t)
+
+    def take(self):
+        with self.lock:
+            b, self.buf = self.buf, []
+        return b
+
+
+def phc_samples(fd):
+    """(realtime midpoint, PHC - realtime, bracket) of one PTP_SYS_OFFSET_EXTENDED call."""
+    buf = bytearray(PTP_SZ)
+    struct.pack_into('I', buf, 0, PHC_SAMPLES)
+    fcntl.ioctl(fd, PTP_IOC, buf)
+    out = []
+    for i in range(PHC_SAMPLES):
+        o = 16 + i * 48
+        s1, p, s2 = (a + b * 1e-9 for a, b in (struct.unpack_from('qI', buf, o + 16 * j) for j in range(3)))
+        out.append(((s1 + s2) / 2, p - (s1 + s2) / 2, s2 - s1))
+    return out
+
+
+def fit_line(q):
+    n = len(q)
+    mx = sum(a[0] for a in q) / n
+    my = sum(a[1] for a in q) / n
+    sxx = sum((a[0] - mx) ** 2 for a in q)
+    return mx, my, (sum((a[0] - mx) * (a[1] - my) for a in q) / sxx if sxx > 0 else 0.0)
+
+
+def wrap(x, period):
+    return (x + period / 2) % period - period / 2
+
+
+class Servo:
+    def __init__(self, args):
+        self.args = args
+        w = 2 * 3.141592653589793 / args.tau
+        self.kp, self.ki = 2 * args.zeta * w, w * w     # error in s -> fractional frequency
+        self.gp = Gpclk2()
+        self.mixer = Mixer(args.card)
+        self.fd = os.open(args.phc, os.O_RDONLY)
+        self.edges = Edges(args.bls)
+        self.edges.start()
+        self.pts = []
+        self.active = False
+        self.rate = None
+        self.div0 = None
+        self.integ = None
+        self.errs = []
+        self.ptp_item = None
+
+    def restore(self):
+        if self.active and self.div0:
+            self.gp.set_div(self.div0)
+
+    def check_mode(self):
+        """Follow Clock Source and Sample Rate; (re)start the loop when needed."""
+        if self.ptp_item is None:
+            items = self.mixer.items('Clock Source')
+            self.ptp_item = next((i for i, t in items.items() if t == 'PTP'), -1)
+            if self.ptp_item < 0:
+                log('the driver offers no Clock Source PTP')
+        src = self.mixer.get('Clock Source')
+        rate = self.mixer.get('Sample Rate')
+        active = src == self.ptp_item and isinstance(rate, int) and rate > 0
+        if active and (not self.active or rate != self.rate):
+            self.rate = rate
+            self.div0 = Gpclk2.parent_rate() / rate
+            self.integ = None
+            self.edges.take()
+            log(f'PTP clock source active: {rate} Hz, nominal divider {self.div0:.6f}')
+        elif not active and self.active:
+            log('PTP clock source inactive')
+        self.active = active
+
+    def step(self):
+        # PHC <-> realtime mapping: 10 readings per second, robust line fit over 3 s
+        for _ in range(10):
+            time.sleep(0.1)
+            self.pts.extend(phc_samples(self.fd))
+        self.pts = [q for q in self.pts if q[0] > self.pts[-1][0] - 3.0]
+        bmin = min(q[2] for q in self.pts)
+        use = [q for q in self.pts if q[2] <= bmin * self.args.bracket_factor + 1e-9] or self.pts
+        mx, my, k = fit_line(use)
+        res = [q[1] - my - k * (q[0] - mx) for q in use]
+        mad = statistics.median(abs(r) for r in res) * 1.4826
+        inl = [q for q, r in zip(use, res) if abs(r) <= 4 * mad + 1e-9]
+        if len(inl) >= 3:
+            mx, my, k = fit_line(inl)
+
+        self.check_mode()
+        e = self.edges.take()
+        if not self.active:
+            return
+        t_block = 192.0 / self.rate
+        if len(e) < 0.5 * self.rate / 192:
+            log(f'too few BLS edges ({len(e)})')
+            return
+        ph = [wrap(t + my + k * (t - mx), t_block) for t in e]
+        err = statistics.median(ph)             # positive: blocks late, our clock slow
+        if self.integ is None:
+            n = len(ph)
+            tt = [t - e[0] for t in e]
+            mt, mp = sum(tt) / n, sum(ph) / n
+            slope = sum((a - mt) * (b - mp) for a, b in zip(tt, ph)) / sum((a - mt) ** 2 for a in tt)
+            self.integ = slope
+            log(f'initial frequency error {-slope * 1e6:+.3f} ppm, phase error {err * 1e6:+.1f} us')
+        p = max(-PULL_IN_LIMIT, min(PULL_IN_LIMIT, self.kp * err))
+        if p == self.kp * err:                  # no integration while the pull-in is limited
+            self.integ += self.ki * err
+        y = max(-CORR_LIMIT, min(CORR_LIMIT, p + self.integ))
+        self.gp.set_div(self.div0 / (1 + y))
+        self.errs.append(err)
+        if self.args.verbose:
+            log(f'err {err * 1e9:+.0f} ns  corr {y * 1e6:+.4f} ppm')
+        if len(self.errs) >= self.args.report:
+            rms = (sum(x * x for x in self.errs) / len(self.errs)) ** 0.5
+            log(f'phase error last {len(self.errs)} s: mean {statistics.mean(self.errs) * 1e9:+.0f} ns, '
+                f'rms {rms * 1e9:.0f} ns; correction {y * 1e6:+.3f} ppm')
+            self.errs = []
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('--phc', default='/dev/ptp1', help='PTP hardware clock steered by the PTP daemon (default /dev/ptp1, the MAC)')
+    ap.add_argument('--card', default='AES42HAT', help='ALSA card (default AES42HAT)')
+    ap.add_argument('--bls', default='GPIO13', help='GPIO line of BLS (default GPIO13)')
+    ap.add_argument('--tau', type=float, default=20.0, help='loop time constant in s (default 20)')
+    ap.add_argument('--zeta', type=float, default=0.7, help='loop damping (default 0.7)')
+    ap.add_argument('--report', type=int, default=60, help='seconds between status lines (default 60)')
+    ap.add_argument('--bracket-factor', type=float, default=None,
+                    help='keep PHC readings up to this multiple of the narrowest bracket (default 1, 100 for a PHY clock)')
+    ap.add_argument('-v', '--verbose', action='store_true', help='a line per second')
+    args = ap.parse_args()
+    if args.bracket_factor is None:
+        args.bracket_factor = 1.0 if args.phc.endswith('ptp1') else 100.0
+
+    servo = Servo(args)
+
+    def stop(signum, frame):
+        servo.restore()
+        log('stopped')
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    log(f'aes42hat-ptpd: PHC {args.phc}, card {args.card}, BLS {args.bls}, tau {args.tau} s')
+    while True:
+        try:
+            servo.step()
+        except OSError as e:
+            log(f'error: {e}')
+            time.sleep(1)
+
+
+if __name__ == '__main__':
+    main()

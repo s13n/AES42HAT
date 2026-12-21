@@ -21,11 +21,15 @@
  *   receiver drives RCLK, the CS2000's CLK_IN, and the CS2000 locks MCLK to
  *   it (hybrid PLL mode); falls back to the reference without CLK_IN.
  * - Word Clock: the word clock input J94 drives RCLK (wien-gpios).
- * With an external source the sampling rate is the nominal rate nearest to
+ * - PTP: the host clock "gpclk" (GPCLK2 on GPIO6 of the Pi, pin states
+ *   "rclk-in" and "rclk-gpclk") drives RCLK at the sampling rate, the CS2000 locks
+ *   to it; the application chooses the rate, as with Internal, and the user
+ *   space servo aes42hat-ptpd steers the host clock to PTP time.
+ * With AES or word clock the sampling rate is the nominal rate nearest to
  * the received one (within 4 %), and streams can only open at that rate.
  * The source can't change while a stream is open. "External Rate" shows
- * the nominal rate of an external source (0: internal), "Clock Locked" the
- * lock state of the CS2000.
+ * the nominal rate of an AES or word clock source (else 0), "Sample Rate" the
+ * nominal rate in effect, "Clock Locked" the lock state of the CS2000.
  *
  * Per channel A..D: "AES x Phantom Power Switch", "AES x Remote Mode"
  * (AES42 mode 2 or 3), "AES x Mic Sync Switch" (mode 2 PLL), and read-only
@@ -47,6 +51,7 @@
  */
 
 #include <linux/bitrev.h>
+#include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
@@ -54,6 +59,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/unaligned.h>
 #include <sound/asoundef.h>
 #include <sound/control.h>
@@ -108,11 +114,17 @@
 #define AES42HAT_SNAP_PPM	40000		/* nominal rate window, 4 % */
 
 enum aes42hat_source {
-	SRC_INTERNAL, SRC_AES_A, SRC_AES_B, SRC_AES_C, SRC_AES_D, SRC_WORDCLOCK,
+	SRC_INTERNAL, SRC_AES_A, SRC_AES_B, SRC_AES_C, SRC_AES_D, SRC_WORDCLOCK, SRC_PTP,
 };
 
+/* Sources whose sampling rate the application chooses in hw_params */
+static bool source_sets_rate(int src)
+{
+	return src == SRC_INTERNAL || src == SRC_PTP;
+}
+
 static const char * const aes42hat_source_texts[] = {
-	"Internal", "AES A", "AES B", "AES C", "AES D", "Word Clock",
+	"Internal", "AES A", "AES B", "AES C", "AES D", "Word Clock", "PTP",
 };
 
 static const unsigned int aes42hat_nominal_rates[] = {
@@ -126,6 +138,10 @@ struct aes42hat {
 	struct i2c_client *cs2000;	/* clock synthesizer */
 	struct gpio_desc *reset;	/* control processor reset, optional */
 	struct gpio_desc *wien;		/* word clock input enable, optional */
+	struct clk *gpclk;		/* host clock that can drive RCLK (PTP), optional */
+	struct pinctrl *pinctrl;	/* RCLK pin of the host: input or gpclk */
+	struct pinctrl_state *pins_default, *pins_gpclk;
+	bool gpclk_on;			/* gpclk enabled and driving RCLK */
 	struct mutex lock;		/* serializes clock changes */
 	unsigned int rate;		/* nominal sampling rate in effect */
 	unsigned int mclk;		/* nominal MCLK in effect, Hz, 0 = unknown */
@@ -485,6 +501,67 @@ static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src
 	return 0;
 }
 
+/* Stop the host's clock on RCLK and return the pin to an input. */
+static void aes42hat_gpclk_off(struct aes42hat *hat)
+{
+	if (!hat->gpclk_on)
+		return;
+	pinctrl_select_state(hat->pinctrl, hat->pins_default);
+	clk_disable_unprepare(hat->gpclk);
+	hat->gpclk_on = false;
+}
+
+/*
+ * PTP: the host's clock (GPCLK2 on the Pi) drives RCLK at the sampling rate,
+ * and the CS2000 locks MCLK to it (hybrid PLL mode, MCLK = 512, 256 or 128
+ * times RCLK). A user space servo (aes42hat-ptpd) steers that clock to PTP
+ * time; the driver only sets it up for the nominal rate. Called with
+ * hat->lock held.
+ */
+static int aes42hat_set_ptp(struct aes42hat *hat, unsigned int rate)
+{
+	unsigned int mclk = rate * rate_mult(rate);
+	u8 factor = rate_factor(rate);
+	struct device *dev = &hat->ctl->dev;
+	int ret;
+
+	if (!hat->gpclk || !hat->pins_gpclk)
+		return -ENODEV;
+	/* never two drivers on RCLK: receivers and word clock input off first */
+	ret = ctl_select_rclk(hat, -1, false);
+	if (ret)
+		return ret;
+	ret = clk_set_rate(hat->gpclk, rate);
+	if (ret)
+		return ret;
+	if (!hat->gpclk_on) {
+		ret = clk_prepare_enable(hat->gpclk);
+		if (ret)
+			return ret;
+		ret = pinctrl_select_state(hat->pinctrl, hat->pins_gpclk);
+		if (ret) {
+			clk_disable_unprepare(hat->gpclk);
+			return ret;
+		}
+		hat->gpclk_on = true;
+	}
+	ret = ctl_set_clock(hat, factor, mclk);
+	if (!ret)
+		ret = cs2000_setup(hat, mclk, rate_mult(rate), 1, rate);
+	if (ret) {
+		dev_err(dev, "PTP: clock setup for %u Hz failed: %d\n", rate, ret);
+		aes42hat_gpclk_off(hat);
+		hat->mclk = 0;
+		return ret;
+	}
+	hat->rate = rate;
+	hat->mclk = mclk;
+	hat->factor = factor;
+	dev_info(dev, "PTP: %u Hz, host clock %lu Hz on RCLK, MCLK = %u x RCLK\n",
+		 rate, clk_get_rate(hat->gpclk), rate_mult(rate));
+	return 0;
+}
+
 static int aes42hat_set_source(struct aes42hat *hat, enum aes42hat_source src)
 {
 	int ret;
@@ -494,10 +571,16 @@ static int aes42hat_set_source(struct aes42hat *hat, enum aes42hat_source src)
 		ret = -EBUSY;
 		goto out;
 	}
+	if (src != SRC_PTP)
+		aes42hat_gpclk_off(hat);
 	if (src == SRC_INTERNAL) {
 		ret = ctl_select_rclk(hat, -1, false);
 		if (!ret)
 			ret = aes42hat_set_internal(hat, hat->rate ?: 48000);
+	} else if (src == SRC_PTP) {
+		ret = aes42hat_set_ptp(hat, hat->rate ?: 48000);
+		if (ret)
+			aes42hat_set_internal(hat, hat->rate ?: 48000);
 	} else {
 		ret = aes42hat_lock_external(hat, src);
 		if (ret) {	/* back to the internal clock */
@@ -509,7 +592,7 @@ static int aes42hat_set_source(struct aes42hat *hat, enum aes42hat_source src)
 		hat->source = src;
 	else
 		hat->source = SRC_INTERNAL;
-	if (hat->source == SRC_INTERNAL)
+	if (source_sets_rate(hat->source))
 		hat->ext_rate = 0;
 out:
 	mutex_unlock(&hat->lock);
@@ -553,6 +636,12 @@ static int aes42hat_ext_rate_info(struct snd_kcontrol *kcontrol, struct snd_ctl_
 static int aes42hat_ext_rate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
 	uc->value.integer.value[0] = kctl_hat(kcontrol)->ext_rate;
+	return 0;
+}
+
+static int aes42hat_rate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	uc->value.integer.value[0] = kctl_hat(kcontrol)->rate;
 	return 0;
 }
 
@@ -834,6 +923,13 @@ static const struct snd_kcontrol_new aes42hat_controls[] = {
 		.info = snd_ctl_boolean_mono_info,
 		.get = aes42hat_locked_get,
 	},
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Sample Rate",
+		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
+		.info = aes42hat_ext_rate_info,
+		.get = aes42hat_rate_get,
+	},
 	AES42HAT_CHANNEL_CONTROLS(0, "A"),
 	AES42HAT_CHANNEL_CONTROLS(1, "B"),
 	AES42HAT_CHANNEL_CONTROLS(2, "C"),
@@ -848,7 +944,7 @@ static int aes42hat_startup(struct snd_pcm_substream *substream, struct snd_soc_
 	int ret = 0;
 
 	mutex_lock(&hat->lock);
-	if (hat->source != SRC_INTERNAL)	/* the external source sets the rate */
+	if (!source_sets_rate(hat->source))	/* the external source sets the rate */
 		ret = snd_pcm_hw_constraint_single(substream->runtime, SNDRV_PCM_HW_PARAM_RATE,
 						   hat->ext_rate);
 	if (ret >= 0) {
@@ -879,9 +975,13 @@ static int aes42hat_hw_params(struct snd_pcm_substream *substream,
 	if (rate < AES42HAT_RATE_MIN || rate > AES42HAT_RATE_MAX)
 		return -EINVAL;
 	mutex_lock(&hat->lock);
-	if (hat->source != SRC_INTERNAL)
+	if (!source_sets_rate(hat->source))
 		ret = rate == hat->ext_rate ? 0 : -EINVAL;
-	else if (rate != hat->rate || !hat->mclk)
+	else if (rate == hat->rate && hat->mclk)
+		ret = 0;
+	else if (hat->source == SRC_PTP)
+		ret = aes42hat_set_ptp(hat, rate);
+	else
 		ret = aes42hat_set_internal(hat, rate);
 	mutex_unlock(&hat->lock);
 	return ret;
@@ -942,6 +1042,11 @@ static const struct snd_soc_component_driver aes42hat_component = {
 
 /* --- probe --------------------------------------------------------------- */
 
+static void aes42hat_gpclk_off_action(void *data)
+{
+	aes42hat_gpclk_off(data);
+}
+
 static int aes42hat_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -960,6 +1065,28 @@ static int aes42hat_probe(struct i2c_client *client)
 	hat->wien = devm_gpiod_get_optional(dev, "wien", GPIOD_OUT_LOW);
 	if (IS_ERR(hat->wien))
 		return dev_err_probe(dev, PTR_ERR(hat->wien), "word clock enable GPIO\n");
+	/* PTP needs the host clock for RCLK and the pin states to route it */
+	hat->gpclk = devm_clk_get_optional(dev, "gpclk");
+	if (IS_ERR(hat->gpclk))
+		return dev_err_probe(dev, PTR_ERR(hat->gpclk), "host clock for RCLK\n");
+	hat->pinctrl = devm_pinctrl_get(dev);
+	if (!IS_ERR(hat->pinctrl)) {
+		/* Own state names: ASoC selects "default" whenever a stream opens */
+		hat->pins_default = pinctrl_lookup_state(hat->pinctrl, "rclk-in");
+		hat->pins_gpclk = pinctrl_lookup_state(hat->pinctrl, "rclk-gpclk");
+		if (IS_ERR(hat->pins_default) || IS_ERR(hat->pins_gpclk))
+			hat->pins_default = hat->pins_gpclk = NULL;
+		else
+			pinctrl_select_state(hat->pinctrl, hat->pins_default);
+	} else {
+		hat->pinctrl = NULL;
+	}
+	if (hat->gpclk && !hat->pins_gpclk)
+		dev_warn(dev, "no pin states rclk-in/rclk-gpclk: PTP not available\n");
+	ret = devm_add_action_or_reset(dev, aes42hat_gpclk_off_action, hat);
+	if (ret)
+		return ret;
+
 	hat->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(hat->reset))
 		return dev_err_probe(dev, PTR_ERR(hat->reset), "reset GPIO\n");

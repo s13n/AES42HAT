@@ -1,0 +1,20 @@
+# systemd unit for aes42hat-ptpd: locks the AES42HAT to PTP time while the
+# mixer control "Clock Source" is "PTP". Needs a PTP daemon that steers the
+# PHC (ptp4l, or PTP++ with -s); on the Pi 5 and CM5 the MAC's /dev/ptp1, with
+# eth0's hardware timestamping on the MAC:
+#   ethtool --set-hwtimestamp-cfg eth0 index 1 qualifier precise
+# Install: copy aes42hat-ptpd to /usr/local/sbin and this file to
+# /etc/systemd/system, then: systemctl enable --now aes42hat-ptpd
+
+[Unit]
+Description=AES42HAT lock to PTP time
+After=sound.target network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/aes42hat-ptpd --phc /dev/ptp1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

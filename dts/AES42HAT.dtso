@@ -26,6 +26,20 @@
                        "gpio23", "gpio24", "gpio25", "gpio26", "gpio27";
                 bias-disable;
             };
+
+            // RCLK sense/drive pin GPIO6: an input normally, GPCLK2 for the
+            // PTP clock source (the driver switches the states).
+            aes42hat_rclk_in: aes42hat_rclk_in {
+                function = "gpio";
+                pins = "gpio6";
+                bias-pull-up;
+            };
+
+            aes42hat_rclk_gpclk: aes42hat_rclk_gpclk {
+                function = "gpclk2";
+                pins = "gpio6";
+                bias-disable;
+            };
         };
     };
 
@@ -57,6 +71,14 @@
                 // Word clock input enable ~WIEN: GPIO5, low = enabled
                 // (flag 1 = GPIO_ACTIVE_LOW); for Clock Source = Word Clock.
                 wien-gpios = <&gpio 5 1>;
+                // GPCLK2 drives RCLK for Clock Source = PTP
+                // (RP1_CLK_GP2 = 35 in dt-bindings/clock/rp1.h).
+                clocks = <&rp1_clocks 35>;
+                clock-names = "gpclk";
+                // own state names: ASoC selects "default" whenever a stream opens
+                pinctrl-names = "rclk-in", "rclk-gpclk";
+                pinctrl-0 = <&aes42hat_rclk_in>;
+                pinctrl-1 = <&aes42hat_rclk_gpclk>;
                 #sound-dai-cells = <0>;
                 status = "okay";
             };
