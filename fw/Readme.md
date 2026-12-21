@@ -1034,6 +1034,35 @@ edge (spread 26 ns, i.e. no ambiguity of one `BCK` period). The patterns for
 factors 2 and 3 were checked at 48 kHz `BCK` (WCLK then at 24 and 12 kHz);
 whether SPI1 handles `BCK` at 12.288 MHz (quad rate) is still to be tested.
 
+### Transmit rate and MCLK
+
+The transmit frame rate is MCLK divided by 512, 256 or 128 at single, double
+and quad rate. The rate factor in board control 0x02 sets the dividers of the
+SRC4392 accordingly: ADIV (0x04 bits 1:0) for Port A of channel A, the master
+of the I2S bus to the Pi, and TXDIV (0x07 bits 6:5) of all four transmitters
+(module `boardctl`, `Channel::setClock`).
+
+The receivers take MCLK as the reference of PLL1 (RXCLK = 1 in 0x0D), which
+must satisfy MCLK * J.D / P = 98.304 MHz (data sheet, registers 0x0F..0x11).
+The host tells the controller the MCLK frequency in board control 0x14..0x17;
+the controller computes P, J and D: P = 1 up to 20 MHz, else 2, which keeps
+MCLK / P within 10..20 MHz and J within 4..11 as required with D != 0 (e.g.
+24.576 MHz: P = 2, J = 8, D = 0; 22.5792 MHz: P = 2, J = 8, D = 7075).
+
+The MCLK frequency takes effect together with the rate factor, at the end of
+the next transfer that writes 0x02, so that both are checked as one. The
+controller rejects MCLK outside 10..27.7 MHz (the SRC4392 accepts up to
+27.7 MHz) and frame rates above 216 kHz; then both keep the values in effect
+and bit 6 of 0x02 is set. The clock synthesizer itself is the host's business:
+it has to produce the MCLK frequency announced. Under host control
+(PASSTHRU) the registers concerned are left alone, as with the mode.
+
+Verified 2026-12-21 with MCLK 24.576 MHz: BLS period 4, 2 and 1 ms at single,
+double and quad rate; the 8 channels loop back bit-exact through the Pi
+(INTLOOP) at 48 and 96 kHz. At 192 kHz, channels B and D come back shifted by
+one bit (bit clock 12.288 MHz), while A and C are correct: an open timing
+problem on data lines 1 and 3, not yet located.
+
 ### RCLK source
 
 `RCLK` is the reference input of the clock synthesizer (CLK_IN). Three kinds
@@ -1173,11 +1202,12 @@ written in one transfer.
 |------|----------------------|
 | 0x00 | Reset, Initialization (not yet assigned) |
 | 0x01 | Firmware version (read-only) |
-| 0x02 | Transmit rate: bits 1..0 rate factor, 0 = WCLK off (reset value), 1 = single (32/44.1/48 kHz), 2 = double, 3 = quad rate; takes effect at the end of the transfer and restarts WCLK at the next `BLS` pulse, see "WCLK generation". Bit 7 (read-only): WCLK running |
+| 0x02 | Transmit rate: bits 1..0 rate factor, 0 = WCLK off (reset value), 1 = single (32/44.1/48 kHz), 2 = double, 3 = quad rate. The factor also sets the SRC4392 clock dividers (MCLK / 512, 256, 128; 0 as single), see "Transmit rate and MCLK". Takes effect at the end of the transfer, together with a value written to 0x14..0x17 before, and restarts WCLK at the next `BLS` pulse, see "WCLK generation". Bit 6 (read-only): the last setting was rejected. Bit 7 (read-only): WCLK running |
 | 0x03 | RCLK source: bits 2..0 channel driving `RCLK` with its `RXCKO` output: 0 = none (reset value), 1..4 = channel A..D, 5..7 act as 0; bits 5..4 RXCKOD divider (1, 2, 4, 8); takes effect at the end of the transfer, see "RCLK source". Bit 7 (read-only): selection in effect |
 | 0x04..0x0B | Service request mask, one byte per service request status byte (see 0x75); reset value 0x01 in byte 0, else 0 |
 | 0x0C | Console target: channel 0..3 that receives console data from the host UART; other values: none (reset value 0xFF) |
 | 0x10 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), common to all channels, see "Mode 2 PLL"; takes effect at the end of the transfer |
+| 0x14..0x17 | MCLK frequency in Hz, 32 bits little endian (reset value 24576000), for PLL1 of the receivers. Takes effect with the next write of 0x02; reading gives the value in effect. See "Transmit rate and MCLK" |
 | 0x20 | RCLK measurement: writing starts one at the end of the transfer, the value being the gate time in units of 10 ms (0 counts as 1); ignored while one is in progress. Read: bit 7 busy, bit 6 result valid, bit 5 no signal, bit 4 signal too slow. See "RCLK measurement" |
 | 0x21 | CLKOUT divider used (read-only) |
 | 0x22..0x23 | Transmit blocks during the gate, 0 if none (read-only) |

@@ -123,6 +123,26 @@ public:
      */
     void setRclk(bool on, uint8_t div);
 
+    /** Clock setting, derived from the transmit rate factor and the MCLK
+     * frequency by board control.
+     * - div: code of the Port A master clock divider (ADIV, 0x04 bits 1:0)
+     *   and the transmitter clock divider (TXDIV, 0x07 bits 6:5): 0 = 128,
+     *   1 = 256, 2 = 384, 3 = 512.
+     * - p, j, d: PLL1 of the receiver, MCLK * J.D / P = 98.304 MHz (0x0F..0x11).
+     * The defaults match the initialization data (24.576 MHz, single rate).
+     */
+    struct Clock {
+        uint8_t div = 3;
+        uint8_t p = 2;
+        uint8_t j = 8;
+        uint16_t d = 0;
+        bool operator==(Clock const &) const = default;
+    };
+
+    /** Set the clock dividers and PLL1 from board control. Like the mode,
+     * this only acts while the controller is in control. */
+    void setClock(Clock const &clk);
+
     /** True when every register write requested so far has completed. */
     bool regsWritten() const { return regDoneGen_ == regGen_; }
 
@@ -158,6 +178,7 @@ private:
     uint8_t cuRead_;            //!< Service request bits for page 1 data read in the current transfer
     Mode mode_;                 //!< Channel mode as set via board control
     Rclk rclk_;                 //!< RXCKO setting
+    Clock clock_;               //!< Clock dividers and PLL1
     uint32_t volatile regGen_;      //!< Register writes requested
     uint32_t volatile regSentGen_;  //!< regGen_ when the last register write started
     uint32_t volatile regDoneGen_;  //!< regGen_ of the last register write completed

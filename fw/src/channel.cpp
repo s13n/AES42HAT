@@ -113,6 +113,27 @@ void Channel::applyMode() {
     // the DIR takes MCLK as reference, which wavers while the clock
     // synthesizer locks to RCLK; a stopping RXCKO would deadlock that.
     set(0x0E, (reg(0x0E) & ~0x17) | (rclk_.div & 0x03) << 1 | (rclk_.on ? 0x11 : 0x00));
+
+    // Clock dividers for the transmit rate: Port A master mode (ADIV, 0x04
+    // bits 1:0; only channel A's Port A is master, the others ignore it) and
+    // the transmitter (TXDIV, 0x07 bits 6:5). PLL1 of the receiver, which
+    // takes MCLK as reference: P (0x0F bits 7:4), J (0x0F bits 3:0 and 0x10
+    // bits 7:6), D (0x10 bits 5:0 and 0x11).
+    set(0x04, (reg(0x04) & ~0x03) | (clock_.div & 0x03));
+    set(0x07, (reg(0x07) & ~0x60) | (clock_.div & 0x03) << 5);
+    set(0x0F, uint8_t((clock_.p & 0x0F) << 4 | (clock_.j & 0x3F) >> 2));
+    set(0x10, uint8_t((clock_.j & 0x03) << 6 | (clock_.d >> 8 & 0x3F)));
+    set(0x11, uint8_t(clock_.d));
+}
+
+void Channel::setClock(Clock const &clk) {
+    if (clk == clock_)
+        return;
+    clock_ = clk;
+    if (mode_.host)
+        return;             // under host control, the registers are the host's business
+    applyMode();
+    requestRegs();
 }
 
 void Channel::requestRegs() {
@@ -234,6 +255,7 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , cuRead_{0}
     , mode_{}
     , rclk_{}
+    , clock_{}
     , regGen_{0}
     , regSentGen_{0}
     , regDoneGen_{0}

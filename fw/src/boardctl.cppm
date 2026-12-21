@@ -33,8 +33,12 @@ import rclkmeter;
  * - 0x01 Firmware version.
  * - 0x02 Transmit rate: bits 1..0 rate factor, 0 = WCLK off, 1 = single
  *   (32/44.1/48 kHz), 2 = double, 3 = quad rate; WCLK runs at the single
- *   rate. Takes effect at the end of the transfer (see WordClock). Bit 7
- *   (read-only): WCLK running.
+ *   rate. The factor also sets the clock dividers of the SRC4392 (MCLK / 512,
+ *   256, 128; 0 as single rate). Takes effect at the end of the transfer,
+ *   together with a value written to 0x14..0x17 before (see WordClock,
+ *   Channel::setClock). Bit 6
+ *   (read-only): the last setting of 0x02 or 0x14..0x17 was rejected, see
+ *   there. Bit 7 (read-only): WCLK running.
  * - 0x03 RCLK source: bits 2..0 channel driving RCLK with its RXCKO, 0 =
  *   none, 1..4 = A..D (5..7 act as 0); bits 5..4 RXCKOD divider. Takes
  *   effect at the end of the transfer (see RclkSource). Bit 7 (read-only):
@@ -45,6 +49,13 @@ import rclkmeter;
  *   the host UART, any other value: none (reset value 0xFF).
  * - 0x10 Mode 2 PLL interval: bit periods between synchronization words
  *   (24..255), all channels; takes effect at the end of the transfer.
+ * - 0x14..0x17 MCLK frequency in Hz, 32 bits little endian (reset value
+ *   24576000), for PLL1 of the receivers (MCLK * J.D / P = 98.304 MHz).
+ *   A value written takes effect together with the rate factor, at the end
+ *   of the next transfer that writes 0x02, so the two are checked as one: a
+ *   combination outside 10..27.7 MHz or above 216 kHz frame rate (MCLK
+ *   divided by 512, 256 or 128) is rejected, both keep the values in effect
+ *   and bit 6 of 0x02 is set. Reading gives the value in effect.
  * - 0x20 RCLK measurement (see RclkMeter): writing starts one at the end of
  *   the transfer, the value being the gate time in units of 10 ms; reading
  *   gives the status bits. 0x21 CLKOUT divider used, 0x22..0x23 reference
@@ -77,7 +88,12 @@ import rclkmeter;
 export class BoardControl : public lpc865::I2cTarget::Callback {
 public:
     static constexpr uint8_t address = 0x74;
-    static constexpr uint8_t firmwareVersion = 0x04;
+    static constexpr uint8_t firmwareVersion = 0x05;
+
+    static constexpr uint32_t mclkDefault = 24576000;   //!< Hz, as in the SRC4392 initialization
+    static constexpr uint32_t mclkMin = 10000000;       //!< Hz
+    static constexpr uint32_t mclkMax = 27700000;       //!< Hz, SRC4392 limit
+    static constexpr uint32_t frameRateMax = 216000;    //!< Hz, SRC4392 limit
 
     static constexpr unsigned channels = 4;
 
@@ -89,6 +105,7 @@ public:
         SRMASK = 0x04,      //!< 8 bytes, one per service request status byte
         CONSOLE = 0x0C,     //!< Console target channel (0..3), other values: none
         PLLINT = 0x10,      //!< PLL interval in bit periods
+        MCLK = 0x14,        //!< MCLK frequency in Hz, 4 bytes
         RCLKMEAS = 0x20,    //!< RCLK measurement: start (gate time) / status
         RCLKRES = 0x21,     //!< RCLK measurement results, 15 bytes
         CHANNEL = 0x40,     //!< Start of the channel blocks
@@ -135,6 +152,7 @@ private:
     uint8_t readChannel(unsigned ch, unsigned off);
     void writeChannel(unsigned ch, unsigned off, uint8_t val);
     void storePllParams(unsigned ch);   //!< Copy the PLL parameters of ch into the registers
+    void applyClock();          //!< Check and apply the rate factor and MCLK frequency written
 
     uint8_t addr_;          //!< Current register address
     bool expectReg_;        //!< True when expecting the register address byte
@@ -145,8 +163,13 @@ private:
     int32_t phase_[channels];   //!< Phases latched at the start of a read transfer
     int16_t freq_[channels];    //!< Frequency deviations, likewise
     static constexpr unsigned pllParSize = 12;
-    uint8_t rate_;              //!< Transmit rate register
+    uint8_t rate_;              //!< Transmit rate factor in effect
+    uint8_t newRate_;           //!< Transmit rate factor as written
     bool rateDirty_;            //!< Rate written in this transfer
+    uint32_t mclk_;             //!< MCLK frequency in effect (Hz)
+    uint32_t newMclk_;          //!< MCLK frequency as written
+    bool mclkDirty_;            //!< MCLK frequency written since the last write of the rate
+    bool clockRejected_;        //!< The last rate or MCLK setting was rejected
     uint8_t rclkReg_;           //!< RCLK source register as written
     bool rclkDirty_;            //!< RCLK source written in this transfer
     uint8_t measGate_;          //!< RCLK measurement gate time as written

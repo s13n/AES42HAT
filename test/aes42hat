@@ -28,7 +28,9 @@ ADDR_REMOTE = 0x76      # remote command buffers, 64 bytes per channel
 
 # Board control registers, global
 REG_VERSION = 0x01
-REG_RATE = 0x02         # transmit rate factor (bits 1..0), bit 7 WCLK running
+REG_RATE = 0x02         # transmit rate factor (bits 1..0), bit 6 setting rejected, bit 7 WCLK running
+REG_MCLK = 0x14         # MCLK frequency in Hz, 4 bytes little endian (firmware 5)
+DIVISORS = {0: 512, 1: 512, 2: 256, 3: 128}
 RATES = {0: "off", 1: "single", 2: "double", 3: "quad"}
 REG_RCLK = 0x03         # RCLK source: bits 2..0 channel + 1, bits 5..4 RXCKOD, bit 7 in effect
 REG_RCLKMEAS = 0x20     # RCLK measurement: write gate (10 ms), read status; results 0x21..0x2F
@@ -770,20 +772,40 @@ def cmd_console(hat, args):
 
 
 def cmd_rate(hat, args):
+    f = None
     if args.factor is not None:
         f = {"off": 0, "single": 1, "double": 2, "quad": 3}.get(args.factor.lower())
         if f is None:
             f = parse_int(args.factor)
         if not 0 <= f <= 3:
             raise Error("rate factor must be 0..3 (off, single, double, quad)")
+    if args.mclk is not None:
+        mclk = round(float(args.mclk))
+        if not 0 <= mclk < 1 << 32:
+            raise Error("MCLK frequency out of range")
+        if f is None:
+            f = hat.board_read(REG_RATE)[0] & 0x03
+        # one transfer 0x02..0x17 would touch the registers between; write
+        # MCLK first, then the factor: both take effect when 0x02 is written
+        hat.board_write(REG_MCLK, *mclk.to_bytes(4, "little"))
         hat.board_write(REG_RATE, f)
+    elif f is not None:
+        hat.board_write(REG_RATE, f)
+    if f is not None:
+        v = hat.board_read(REG_RATE)[0]
+        if v & 0x40:
+            raise Error("rejected by the controller (MCLK 10..27.7 MHz, frame rate up to 216 kHz)")
         if not args.verbose:
             return
         time.sleep(0.02)        # start-up waits for a BLS pulse (one block)
     v = hat.board_read(REG_RATE)[0]
     f = v & 0x03
-    obj = {"factor": f, "rate": RATES[f], "running": bool(v & 0x80)}
-    emit(args, obj, [f"{f} ({RATES[f]}), WCLK {'running' if v & 0x80 else 'off' if f == 0 else 'not running'}"])
+    mclk = int.from_bytes(bytes(hat.board_read(REG_MCLK, 4)), "little")
+    fs = mclk / DIVISORS[f]
+    obj = {"factor": f, "rate": RATES[f], "running": bool(v & 0x80), "rejected": bool(v & 0x40),
+           "mclk": mclk, "fs": fs}
+    emit(args, obj, [f"{f} ({RATES[f]}), WCLK {'running' if v & 0x80 else 'off' if f == 0 else 'not running'}",
+                     f"MCLK {mclk} Hz, frame rate {fs:.3f} Hz" + (" (last setting rejected)" if v & 0x40 else "")])
 
 
 def pinctrl(*args):
@@ -1176,8 +1198,12 @@ def main(argv=None):
     s = sub.add_parser("rate", help="show or set the transmit rate factor (WCLK at the base rate)",
                        description="FACTOR: 0/off (WCLK off), 1/single (32/44.1/48 kHz), "
                        "2/double, 3/quad. WCLK runs at the base rate, aligned to the transmitted "
-                       "blocks; it starts with the next BLS pulse.")
+                       "blocks; it starts with the next BLS pulse. The factor also sets the SRC4392 "
+                       "clock dividers (MCLK / 512, 256, 128). --mclk tells the controller the MCLK "
+                       "frequency, for PLL1 of the receivers; it doesn't change the clock synthesizer. "
+                       "The controller rejects MCLK outside 10..27.7 MHz and frame rates above 216 kHz.")
     s.add_argument("factor", nargs="?")
+    s.add_argument("--mclk", help="MCLK frequency in Hz (firmware 5)")
     s.set_defaults(func=cmd_rate)
 
     s = sub.add_parser("rclk", help="show or select the source of RCLK (clock synthesizer CLK_IN)",

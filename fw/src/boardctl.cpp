@@ -25,10 +25,8 @@ bool BoardControl::select(uint8_t tgt) {
 }
 
 void BoardControl::deselect() {
-    if (rateDirty_) {
-        rateDirty_ = false;
-        wclk_.setRate(rate_);
-    }
+    if (rateDirty_)             // MCLK written before takes effect with the rate factor
+        applyClock();
     if (rclkDirty_) {
         rclkDirty_ = false;
         rclk_.select(rclkReg_);
@@ -102,7 +100,9 @@ uint8_t BoardControl::read(uint8_t reg) {
     case VERSION:
         return firmwareVersion;
     case RATE:
-        return rate_ | (wclk_.running() ? 0x80 : 0);
+        return rate_ | (clockRejected_ ? 0x40 : 0) | (wclk_.running() ? 0x80 : 0);
+    case MCLK ... MCLK + 3:
+        return uint8_t(mclk_ >> 8 * (reg - MCLK));
     case RCLK:
         return rclk_.reg();
     case SRMASK ... SRMASK + ServiceRequest::size - 1:
@@ -174,9 +174,15 @@ void BoardControl::write(uint8_t reg, uint8_t val) {
         remote_.setConsole(val < channels ? int(val) : RemoteControl::noConsole);
         break;
     case RATE:
-        rate_ = val & 0x03;
+        newRate_ = val & 0x03;
         rateDirty_ = true;
         break;
+    case MCLK ... MCLK + 3: {
+        unsigned sh = 8 * (reg - MCLK);
+        newMclk_ = (newMclk_ & ~(uint32_t(0xFF) << sh)) | uint32_t(val) << sh;
+        mclkDirty_ = true;
+        break;
+    }
     case RCLK:
         rclkReg_ = val;
         rclkDirty_ = true;
@@ -220,6 +226,49 @@ void BoardControl::writeChannel(unsigned ch, unsigned off, uint8_t val) {
     }
 }
 
+namespace {
+
+/** Clock setting of the SRC4392 for a rate factor and MCLK frequency, or
+ * false if the combination is out of range. PLL1: MCLK * K / P = 98.304 MHz,
+ * K = J.D (D in 1/10000); with D != 0, MCLK / P must be 10..20 MHz and J
+ * 4..11, which P = 1 (MCLK up to 20 MHz) or 2 (above) satisfies over the
+ * accepted MCLK range (data sheet, register 0x0F). */
+bool clockFor(uint8_t factor, uint32_t mclk, Channel::Clock &clk) {
+    static constexpr uint8_t divCode[4] = { 3, 3, 1, 0 };       // 512, 512, 256, 128
+    static constexpr uint32_t divisor[4] = { 512, 512, 256, 128 };
+    factor &= 0x03;
+    if (mclk < BoardControl::mclkMin || mclk > BoardControl::mclkMax)
+        return false;
+    if (mclk > BoardControl::frameRateMax * divisor[factor])
+        return false;
+    uint8_t p = mclk > 20000000 ? 2 : 1;
+    uint32_t k = uint32_t((uint64_t(983040000000) * p + mclk / 2) / mclk);  // K * 10000
+    uint32_t j = k / 10000, d = k % 10000;
+    if (j < 4 || j > (d ? 11u : 55u))
+        return false;
+    clk = { .div = divCode[factor], .p = p, .j = uint8_t(j), .d = uint16_t(d) };
+    return true;
+}
+
+} // namespace
+
+void BoardControl::applyClock() {
+    rateDirty_ = mclkDirty_ = false;
+    Channel::Clock clk;
+    if (!clockFor(newRate_, newMclk_, clk)) {
+        clockRejected_ = true;
+        newRate_ = rate_;
+        newMclk_ = mclk_;
+        return;
+    }
+    clockRejected_ = false;
+    mclk_ = newMclk_;
+    rate_ = newRate_;
+    for (auto &c : chans_)
+        c.setClock(clk);
+    wclk_.setRate(rate_);       // (re)starts WCLK, as any write to 0x02 did before
+}
+
 void BoardControl::storePllParams(unsigned ch) {
     auto const p = pll_.params(ch);
     uint8_t *r = pllPar_[ch];
@@ -244,7 +293,12 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , phase_{}
     , freq_{}
     , rate_{0}
+    , newRate_{0}
     , rateDirty_{false}
+    , mclk_{mclkDefault}
+    , newMclk_{mclkDefault}
+    , mclkDirty_{false}
+    , clockRejected_{false}
     , rclkReg_{0}
     , rclkDirty_{false}
     , measGate_{0}
