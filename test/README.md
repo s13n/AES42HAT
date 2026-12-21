@@ -17,6 +17,12 @@ aes42hat [-b BUS] [-j] [-v] COMMAND ...
 Channels are `A`..`D`; where several are allowed, `A,C` or `all`. Exit status:
 0 ok, 1 error (message on stderr), 2 timeout (`wait`).
 
+With the kernel driver loaded (`drv/`), the driver owns the clocking: GPIO5
+(`~WIEN`), GPIO12 (reset), the CS2000 and the rate registers. Commands that
+change them (`rclk`, `lock`, `rate`) then work against the driver and leave
+it with a wrong picture; use the ALSA controls instead (`drv/README.md`).
+Reading commands (`phase`, `measure`, `reg`, `lock --status`, ...) are fine.
+
 | Command | Function |
 |---------|----------|
 | `version` | Firmware version |

@@ -1,0 +1,135 @@
+# AES42HAT Linux driver
+
+ASoC codec driver for the AES42HAT octal/microphone variants on the Raspberry
+Pi 5 / CM5: one ALSA card `AES42HAT` with a single PCM device
+`hw:AES42HAT,0` (2..8 channels in and out, S16/S24/S32), clocking set up
+through mixer controls, plus the user space servo `aes42hat-ptpd` for
+locking the card to PTP.
+
+| File | Content |
+|------|---------|
+| `snd-soc-aes42hat.c` | the driver (I2C client of the control processor at 0x74, CS2000 at 0x4f) |
+| `aes42hat-ptpd`, `aes42hat-ptpd.service` | PTP servo daemon and its systemd unit |
+| `../dts/AES42HAT.dtso` | device tree overlay: I2S1 as clock consumer, the driver, simple-audio-card |
+
+The driver needs firmware version 5 or later on the control processor
+(`fw/`). Its register interface is described in `fw/Readme.md`, "Address
+0x74 (Board control)".
+
+## Build and install
+
+Kernel headers of the running kernel are needed (`linux-headers-$(uname -r)`).
+
+```
+make -C dts && sudo make -C dts install      # overlay, see dts/Makefile for the paths
+make -C drv && sudo make -C drv install      # module into /lib/modules/<version>/updates
+```
+
+`config.txt` needs `dtoverlay=AES42HAT`. The module is built out of tree, so it
+has to be rebuilt after a kernel update (no DKMS package yet). The overlay is
+installed into `/etc/flash-kernel/dtbs/overlays` on Ubuntu, so it survives
+kernel updates.
+
+The overlay binds the driver with the compatible `ypsiphon,aes42hat` and
+gives it:
+
+- `reset-gpios` (GPIO12, active low): the control processor's reset, released
+  at probe. While the driver holds it, ISP flashing through the UART needs the
+  driver unbound first; SWD flashing is unaffected.
+- `wien-gpios` (GPIO5, active low): enables the word clock input.
+- `clocks = <&rp1_clocks 35>` (GPCLK2) and the pin states `rclk-in` /
+  `rclk-gpclk` of GPIO6, for the PTP clock source. The states have their own
+  names because ASoC selects a codec's `default` state whenever a stream
+  opens.
+
+## Sampling rates
+
+The SRC4392 allows 32..216 kHz. The RP1 I2S driver offers only the standard
+rates, so ALSA offers 32 .. 192 kHz. They are taken as nominal rates: the
+actual rate follows the clock source, and the transmitted channel status
+carries the nominal one. MCLK is 512, 256 or 128 times the rate (single,
+double, quad speed); capture and playback always run at the same rate.
+
+## Mixer controls
+
+| Control | Function |
+|---------|----------|
+| `Clock Source` | `Internal`, `AES A`..`AES D`, `Word Clock`, `PTP`; can't change while a stream is open |
+| `External Rate` | nominal rate of an AES or word clock source (else 0); streams open only at this rate |
+| `Sample Rate` | nominal rate in effect (read only) |
+| `Clock Locked` | lock state of the CS2000 (read only) |
+| `AES x Phantom Power Switch` | AES42 phantom power of channel x |
+| `AES x Remote Mode` | `Mode 2` / `Mode 3` remote control |
+| `AES x Mic Sync Switch` | mode 2 synchronization of the microphone |
+| `AES x Signal` | blocks are received (read only) |
+| `AES x Deviation` | received rate against the transmitted one, 0.01 ppm; -32768: no signal (read only) |
+| `AES x Phantom Voltage` | 0.1 V; reading it clears the channel's phantom fault service request |
+| `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D |
+
+`alsactl store` keeps the settings, and they are restored at boot.
+
+## Clock sources
+
+- **Internal**: the CS2000 synthesizes MCLK from its 10 MHz reference (the
+  crystal, or the 10 MHz input); the application chooses the rate.
+- **AES A..D**: the recovered clock of that receiver (RXCKO / 8) drives RCLK,
+  and the CS2000 locks MCLK to it (hybrid mode, falls back to the reference
+  without a signal). The rate is the nominal rate nearest to the received one
+  (within 4 %).
+- **Word Clock**: the word clock input J94 drives RCLK, otherwise as AES.
+- **PTP**: GPCLK2 of the Pi drives RCLK at the sampling rate, the CS2000 locks
+  to it; the application chooses the rate. Without `aes42hat-ptpd` the rate
+  is only as exact as GPCLK2 (see below).
+
+## Locking to PTP
+
+The chain: a PTP daemon steers the PHC of the MAC, `aes42hat-ptpd`
+timestamps the block start signal BLS (GPIO13, fs/192), relates the edges to
+PHC time and steers the GPCLK2 divider so that the blocks line up with the
+PTP time grid. No sample rate converter is involved; the card's clock is PTP
+time.
+
+1. Hardware timestamping on the MAC (`/dev/ptp1`; the CM5's PHY clock
+   `/dev/ptp0` doesn't work with PTP++). The setting goes back to the PHY at
+   every boot:
+
+   ```
+   sudo ethtool --set-hwtimestamp-cfg eth0 index 1 qualifier precise
+   ```
+
+2. A PTP daemon that steers the PHC: PTP++ with `-s`, or ptp4l.
+3. `aes42hat-ptpd`: copy it to `/usr/local/sbin`, the unit to
+   `/etc/systemd/system`, then `sudo systemctl enable --now aes42hat-ptpd`.
+   It acts only while `Clock Source` is `PTP`, follows rate changes, and
+   logs a status line every 60 s (`journalctl -u aes42hat-ptpd`).
+4. `amixer -c AES42HAT cset name='Clock Source' PTP`
+
+Measured on the CM5 (2026-12-21), PTP++ on the MAC: at 48 kHz, pull-in in
+under 2 minutes, then a phase error of about 0.2 µs rms against PTP time (the
+servo's own view). An earlier prototype locked to the PHY clock with ptp4l
+showed 0.25 µs standard deviation between BLS and the PHY's PPS output on the
+scope.
+
+### Receiving AES67 with Streamer++
+
+Streamer++ 1.9.8 plays a PTP-referenced AES67 stream to the card without a
+sample rate converter: ALSA Play device `hw:AES42HAT,0` with
+`refclock = ptp` and `estimateOffset = 1` ("syntonous" output). Tested at
+48 kHz with an AES67 stream from a Merging Anubis. The ALSA Play plugin of
+this version reinitializes its output twice per pass through the ring
+buffer, unless the frames it writes per wake-up are whole periods. The
+driver's position reporting is not involved: a test program with MMAP
+measures it to within 0.3 frames rms against `CLOCK_MONOTONIC`. A fix
+belongs in the plugin.
+
+## Open points
+
+- At 96 kHz the PTP servo locks the frequency but the phase error does not
+  settle (30..50 µs rms).
+- The clock framework sets GPCLK2 to 47 998 Hz for 48 kHz (apparently without
+  the divider's fraction; 96 kHz comes out exact); without `aes42hat-ptpd` the PTP source is then 42 ppm off.
+- Neither the MAC timestamping setting nor a PTP daemon is started at boot
+  yet.
+- Phantom power is restored by `alsactl` at boot; whether that is wanted is
+  undecided.
+- The Word Clock source has not been tested with the driver yet.
