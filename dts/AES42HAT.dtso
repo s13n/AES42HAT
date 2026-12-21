@@ -5,11 +5,10 @@
 // (GPIO19); four data lines go in each direction (SDI0..3 on GPIO20/22/24/26,
 // SDO0..3 on GPIO21/23/25/27), stereo per AES3 channel A..D.
 //
-// The SRC4392 transceivers and the clock synthesizer are configured by the
-// HAT's control processor (I2C 0x70..0x77) and by the host tools in test/,
-// not by kernel drivers, so the card uses stand-in codecs without controls.
-// The sample rate is whatever the HAT runs at; nothing here constrains or sets
-// it yet.
+// The codec driver kernel/snd-soc-aes42hat talks to the HAT's control
+// processor (I2C 0x74), which configures the SRC4392 transceivers, and drives
+// the clock synthesizer (I2C 0x4f): hw_params sets the sampling rate,
+// 32..216 kHz. One PCM device plays and captures, 2..8 channels.
 
 /dts-v1/;
 /plugin/;
@@ -40,56 +39,45 @@
     };
 
     fragment@2 {
+        target = <&i2c_arm>;
+        __overlay__ {
+            #address-cells = <1>;
+            #size-cells = <0>;
+            status = "okay";
+
+            // The control processor's board control address. The driver
+            // (kernel/snd-soc-aes42hat) also drives the clock synthesizer at
+            // 0x4f; the controller's other addresses stay free for tools.
+            aes42hat_codec: aes42hat@74 {
+                compatible = "ypsiphon,aes42hat";
+                reg = <0x74>;
+                // Control processor reset: GPIO12, low = reset (flag 1 =
+                // GPIO_ACTIVE_LOW); the driver releases it at probe.
+                reset-gpios = <&gpio 12 1>;
+                #sound-dai-cells = <0>;
+                status = "okay";
+            };
+        };
+    };
+
+    fragment@3 {
         target-path = "/";
         __overlay__ {
-            // Stand-in codecs without any control: the kernel at hand has no
-            // device tree match for snd-soc-dummy. S/PDIF transmitter for
-            // playback, receiver for capture (1..384 channels, 8..192 kHz).
-            aes42hat_tx: aes42hat-tx {
-                #sound-dai-cells = <0>;
-                compatible = "linux,spdif-dit";
-                status = "okay";
-            };
-
-            aes42hat_rx: aes42hat-rx {
-                #sound-dai-cells = <0>;
-                compatible = "linux,spdif-dir";
-                status = "okay";
-            };
-
             aes42hat_sound: aes42hat-sound {
                 compatible = "simple-audio-card";
                 simple-audio-card,name = "AES42HAT";
-                #address-cells = <1>;
-                #size-cells = <0>;
+                simple-audio-card,format = "i2s";
+                // The HAT is bit clock and frame master, the Pi is consumer.
+                simple-audio-card,bitclock-master = <&aes42hat_dai>;
+                simple-audio-card,frame-master = <&aes42hat_dai>;
                 status = "okay";
 
-                // Device 0: playback. The HAT is bit clock and frame master.
-                simple-audio-card,dai-link@0 {
-                    reg = <0>;
-                    format = "i2s";
-                    bitclock-master = <&aes42hat_tx_dai>;
-                    frame-master = <&aes42hat_tx_dai>;
-                    cpu {
-                        sound-dai = <&i2s_clk_consumer>;
-                    };
-                    aes42hat_tx_dai: codec {
-                        sound-dai = <&aes42hat_tx>;
-                    };
+                simple-audio-card,cpu {
+                    sound-dai = <&i2s_clk_consumer>;
                 };
 
-                // Device 1: capture.
-                simple-audio-card,dai-link@1 {
-                    reg = <1>;
-                    format = "i2s";
-                    bitclock-master = <&aes42hat_rx_dai>;
-                    frame-master = <&aes42hat_rx_dai>;
-                    cpu {
-                        sound-dai = <&i2s_clk_consumer>;
-                    };
-                    aes42hat_rx_dai: codec {
-                        sound-dai = <&aes42hat_rx>;
-                    };
+                aes42hat_dai: simple-audio-card,codec {
+                    sound-dai = <&aes42hat_codec>;
                 };
             };
         };
