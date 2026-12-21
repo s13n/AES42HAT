@@ -77,7 +77,10 @@ public:
     public:
         virtual void measured() =0;
     };
-    void setListener(Listener *l) { listener_ = l; }
+    static constexpr unsigned maxListeners = 2;
+    /** Add a listener (at most maxListeners; further ones are ignored).
+     * They are notified in the order added. */
+    void addListener(Listener *l);
 
     /** Ratio of the reference sampling rate to its base rate (32, 44.1 or
      * 48 kHz): 1, 2 or 4; 0 while unknown. */
@@ -91,7 +94,7 @@ public:
     /** Frequency deviation of channel ch in units of 0.01 ppm, or invalid. */
     int16_t frequency(unsigned ch) const { return ch < channels ? result_[ch].freq : invalid; }
 
-    /** Number of completed measurements. */
+    /** Number of completed measurements (windows evaluated). */
     uint32_t count() const { return count_; }
     /** Running totals of the reference (BLS) periods since reset: FTM counts
      * and blocks, both wrapping. Differences of two snapshots give the
@@ -133,7 +136,7 @@ private:
     bool refHave_;
     uint16_t volatile limit_ = window;
     uint8_t volatile rateFactor_ = 0;
-    Listener *listener_ = nullptr;
+    Listener *listeners_[maxListeners] = {};
     Result result_[channels];
     uint32_t count_;
 };

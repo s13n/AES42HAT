@@ -1175,7 +1175,7 @@ any `RXCKO` divider works, even at 24.6 MHz on `CLKIN` (specified up to
 
 ### Receive path and SRC bypass
 
-Status: specified, not implemented yet.
+Implemented in firmware version 6 (2026-12-22).
 
 Port A of each SRC4392 normally outputs the SRC output (AOUTS = 3 in register
 0x03), so any input, synchronous or not, reaches the host at the local rate. A
@@ -1187,10 +1187,15 @@ input meanwhile, so switching back to it is quick.
 
 Two kinds of lock are told apart:
 
-- **Receiver lock**: the DIR's PLL is locked to the incoming signal (no UNLOCK,
-  the LOCK output and LED). It says nothing about the relation to the local
-  clock. Reported as RXLOCK (offset 0x20, bit 6), and a change as service
-  request RXLOCK_CHANGED.
+- **Receiver lock**: the DIR decodes the incoming signal. It says nothing
+  about the relation to the local clock. The controller doesn't see the LOCK
+  output (it only drives the LED), and the INT line carries only the buffer
+  transfer interrupt, whose edge is also the phase capture. So RXLOCK (offset
+  0x20, bit 6) is derived from the received blocks: at least 4 in the latest
+  measurement window (the phase is valid), and no UNLOCK in the receiver
+  status of the latest one. It is updated after every window, i.e. it follows
+  the receiver with a delay of up to one window (256 ms at 48 kHz). A change
+  sets the service request RXLOCK_CHANGED.
 - **Frequency lock**: the incoming signal is synchronous to the local clock,
   with its frames close enough to the local ones for the DIR output to be
   taken over without slips. It is judged from the phase measurement
@@ -1295,7 +1300,7 @@ Registers of a channel block, by offset from its start:
 | 0x03 | Phantom voltage, in units of 0.1 V (read-only), see "Other functions"; reading it clears PHANTOM_FAULT of the channel |
 | 0x04..0x07 | Phase relative to the transmitted blocks (calibrated), signed, little endian, in units of 1/65536 frame (read-only), see "Phase detection"; 0x80000000: invalid |
 | 0x08..0x09 | Frequency deviation, signed, little endian, in units of 0.01 ppm (read-only); 0x8000: invalid |
-| 0x0A | Measurement count: phase measurement windows completed, modulo 256, common to all channels (read-only), see "Receive path and SRC bypass" (planned) |
+| 0x0A | Measurement count: phase measurement windows completed, modulo 256, common to all channels (read-only), see "Receive path and SRC bypass" |
 | 0x0B | PLL update count, modulo 256, common to all channels (read-only) |
 | 0x0C..0x0F | PLL status (read-only): word sent (13 bits), comparator output (signed, 1/4096 period), little endian |
 | 0x10 | PLL control: bit 0 parallel instead of series controller structure, bit 1 send 8-bit words (default 0) |
@@ -1304,7 +1309,7 @@ Registers of a channel block, by offset from its start:
 | 0x16..0x17 | PLL Kd in s, unsigned Q8.8 (default 1.0) |
 | 0x18 | PLL Dmax, maximum differential gain, 1..255 (default 8) |
 | 0x1A..0x1B | PLL target phase, signed, in units of 1/65536 period (default 0) |
-| 0x20 | Receive path: bit 0 BYPASS (1: port A takes the receiver (DIR) output instead of the SRC output); read-only: bit 6 RXLOCK (the receiver is locked, as the LOCK LED shows), bit 7 bypass in effect; takes effect at the end of the transfer; see "Receive path and SRC bypass" (planned) |
+| 0x20 | Receive path: bit 0 BYPASS (1: port A takes the receiver (DIR) output instead of the SRC output); read-only: bit 6 RXLOCK (receiver lock), bit 7 bypass in effect (BYPASS, controller in control, no internal loopback); takes effect at the end of the transfer; reading it clears RXLOCK_CHANGED of the channel; see "Receive path and SRC bypass" |
 
 The PLL parameters of a channel (0x10..0x1B) take effect at the end of the
 transfer.
@@ -1397,7 +1402,7 @@ Detail bits defined so far:
 | 4..7 | 0 | CS_CHANGED: received channel status data of the channel changed | Reading channel status data of that channel (page 1, 0x00..0x2F) |
 | 4..7 | 1 | U_CHANGED: received user data of the channel changed | Reading user data of that channel (page 1, 0x40..0x6F) |
 | 4..7 | 2 | PHANTOM_FAULT: phantom voltage outside 10 V ± 0.5 V (AES42), while the controller has phantom power switched on | Reading the phantom voltage of that channel (board control, channel block offset 0x03); set again at the next measurement if the fault persists |
-| 4..7 | 3 | RXLOCK_CHANGED (planned): RXLOCK of the channel changed | Reading the receive path register of that channel (board control, channel block offset 0x20) |
+| 4..7 | 3 | RXLOCK_CHANGED: RXLOCK of the channel changed | Reading the receive path register of that channel (board control, channel block offset 0x20) |
 
 Which bytes count for CS_CHANGED and U_CHANGED is set by the change detection
 masks in board control (see there). After reset, the masks are 0, so no

@@ -153,8 +153,17 @@ void PhaseMeter::act() {
         result_[i].freq = saturate((rnum + rden / 2) / rden - scale);
     }
     ++count_;
-    if (listener_)
-        listener_->measured();
+    for (auto *l : listeners_)
+        if (l)
+            l->measured();
+}
+
+void PhaseMeter::addListener(Listener *l) {
+    for (auto &slot : listeners_)
+        if (!slot) {
+            slot = l;
+            return;
+        }
 }
 
 PhaseMeter::PhaseMeter()

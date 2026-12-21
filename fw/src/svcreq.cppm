@@ -59,6 +59,8 @@ public:
                                                 //!< cleared by reading it (page 1, 0x40..0x6F)
     static constexpr uint8_t PHANTOM_FAULT = 0x04;  //!< Phantom voltage out of range;
                                                 //!< cleared by reading it (board control, phantom voltage of the channel)
+    static constexpr uint8_t RXLOCK_CHANGED = 0x08; //!< Receiver lock of the channel changed;
+                                                //!< cleared by reading the receive path register (board control)
 
     void set(uint8_t byte, uint8_t bits);
     void clear(uint8_t byte, uint8_t bits);

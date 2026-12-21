@@ -123,6 +123,20 @@ public:
      */
     void setRclk(bool on, uint8_t div);
 
+    /** Port A output source: the receiver (DIR) output instead of the SRC
+     * output (AOUTS, 0x03 bits 5:4), see "Receive path and SRC bypass" in the
+     * Readme. Like the mode, this only acts while the controller is in
+     * control; internal loopback takes precedence. */
+    void setBypass(bool on);
+
+    /** True when the bypass is requested and in effect (controller in
+     * control, no internal loopback). */
+    bool bypassActive() const { return bypass_ && !mode_.host && !mode_.intloop; }
+
+    /** True when the receiver status of the latest received block reports
+     * UNLOCK (register 0x14 bit 2). Only updated with received blocks. */
+    bool unlocked() const;
+
     /** Clock setting, derived from the transmit rate factor and the MCLK
      * frequency by board control.
      * - div: code of the Port A master clock divider (ADIV, 0x04 bits 1:0)
@@ -178,6 +192,7 @@ private:
     uint8_t cuRead_;            //!< Service request bits for page 1 data read in the current transfer
     Mode mode_;                 //!< Channel mode as set via board control
     Rclk rclk_;                 //!< RXCKO setting
+    bool bypass_;               //!< Port A outputs the DIR output instead of the SRC output
     Clock clock_;               //!< Clock dividers and PLL1
     uint32_t volatile regGen_;      //!< Register writes requested
     uint32_t volatile regSentGen_;  //!< regGen_ when the last register write started

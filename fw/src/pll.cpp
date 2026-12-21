@@ -179,7 +179,7 @@ Pll::Pll(PhaseMeter &phase, RemoteControl &remote)
     : phase_{phase}
     , remote_{remote}
 {
-    phase_.setListener(this);
+    phase_.addListener(this);
     for (unsigned ch = 0; ch < channels; ++ch)
         setParams(ch, {});
     apply();

@@ -81,8 +81,10 @@ void Channel::applyMode() {
     auto init = [&](uint8_t r) -> uint8_t { return uint8_t(in_.init.begin()[r - 1]); };
 
     // Port A output source (AOUTS, 0x03 bits 5:4): its own input for internal
-    // loopback, else as configured in the init data
-    set(0x03, (reg(0x03) & ~0x30) | (mode_.intloop ? 0x00 : init(0x03) & 0x30));
+    // loopback, the receiver (DIR) output with the SRC bypassed, else as
+    // configured in the init data (SRC)
+    uint8_t aouts = mode_.intloop ? 0x00 : bypass_ ? 0x20 : init(0x03) & 0x30;
+    set(0x03, (reg(0x03) & ~0x30) | aouts);
 
     // DIT input source (TXIS, 0x07 bits 4:3): Port A, Port B, DIR, SRC
     uint8_t txis = 0;
@@ -150,6 +152,20 @@ void Channel::setRclk(bool on, uint8_t div) {
         return;             // under host control, the registers are the host's business
     applyMode();
     requestRegs();
+}
+
+void Channel::setBypass(bool on) {
+    if (on == bypass_)
+        return;
+    bypass_ = on;
+    if (mode_.host)
+        return;             // under host control, the registers are the host's business
+    applyMode();
+    requestRegs();
+}
+
+bool Channel::unlocked() const {
+    return uint8_t(src_.regs()[0x14 - 1]) & 0x04;
 }
 
 void Channel::setMode(Mode const &mode) {
@@ -255,6 +271,7 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , cuRead_{0}
     , mode_{}
     , rclk_{}
+    , bypass_{false}
     , clock_{}
     , regGen_{0}
     , regSentGen_{0}

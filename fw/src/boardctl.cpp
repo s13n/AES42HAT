@@ -20,6 +20,7 @@ bool BoardControl::select(uint8_t tgt) {
             pllStat_[i] = pll_.status(i);
         }
         pllCount_ = pll_.count();
+        measCount_ = uint8_t(phaseMeter_.count());
     }
     return true;
 }
@@ -56,6 +57,10 @@ void BoardControl::deselect() {
         storePllParams(ch);     // as limited by the PLL
     }
     pllDirty_ = 0;
+    for (unsigned i = 0; i < channels && i < chans_.size(); ++i)
+        if (rxPathDirty_ & 1u << i)
+            chans_[i].setBypass(rxPath_[i] & BYPASS);
+    rxPathDirty_ = 0;
     for (unsigned i = 0; i < channels && i < chans_.size(); ++i) {
         if (newMode_[i] == mode_[i])
             continue;
@@ -147,6 +152,8 @@ uint8_t BoardControl::readChannel(unsigned ch, unsigned off) {
         return uint32_t(phase_[ch]) >> ((off - PHASE) * 8);
     case FREQ ... FREQ + 1:
         return uint16_t(freq_[ch]) >> ((off - FREQ) * 8);
+    case MEASCOUNT:
+        return measCount_;
     case PLLCOUNT:
         return pllCount_;
     case PLLSTAT ... PLLSTAT + 3: {
@@ -156,6 +163,11 @@ uint8_t BoardControl::readChannel(unsigned ch, unsigned off) {
     }
     case PLLPAR ... PLLPAR + pllParSize - 1:
         return pllPar_[ch][off - PLLPAR];
+    case RXPATH: {
+        sr_.clear(ServiceRequest::channel(ch), ServiceRequest::RXLOCK_CHANGED);
+        bool active = ch < chans_.size() && chans_[ch].bypassActive();
+        return (rxPath_[ch] & BYPASS) | (rxLock_[ch] ? RXLOCK : 0) | (active ? BYPASSED : 0);
+    }
     default:
         return 0;
     }
@@ -221,6 +233,10 @@ void BoardControl::writeChannel(unsigned ch, unsigned off, uint8_t val) {
             pllDirty_ |= 1u << ch;
         }
         break;
+    case RXPATH:
+        rxPath_[ch] = val & BYPASS;
+        rxPathDirty_ |= 1u << ch;
+        break;
     default:
         break;
     }
@@ -269,6 +285,16 @@ void BoardControl::applyClock() {
     wclk_.setRate(rate_);       // (re)starts WCLK, as any write to 0x02 did before
 }
 
+void BoardControl::measured() {
+    for (unsigned ch = 0; ch < channels && ch < chans_.size(); ++ch) {
+        bool lock = phaseMeter_.phase(ch) != PhaseMeter::invalidPhase && !chans_[ch].unlocked();
+        if (lock == rxLock_[ch])
+            continue;
+        rxLock_[ch] = lock;
+        sr_.set(ServiceRequest::channel(ch), ServiceRequest::RXLOCK_CHANGED);
+    }
+}
+
 void BoardControl::storePllParams(unsigned ch) {
     auto const p = pll_.params(ch);
     uint8_t *r = pllPar_[ch];
@@ -309,6 +335,10 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , pllDirty_{0}
     , pllStat_{}
     , pllCount_{0}
+    , measCount_{0}
+    , rxPath_{}
+    , rxPathDirty_{0}
+    , rxLock_{}
     , chans_{chans}
     , sr_{sr}
     , phantom_{phantom}
@@ -322,6 +352,7 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     pllInterval_ = pll_.interval();
     for (unsigned ch = 0; ch < channels; ++ch)
         storePllParams(ch);
+    phaseMeter_.addListener(this);
 }
 
 /** @}*/

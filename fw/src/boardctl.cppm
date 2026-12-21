@@ -75,6 +75,8 @@ import rclkmeter;
  *   0x80000000 when invalid.
  * - 0x08..0x09 Frequency deviation, 16 bits signed, little endian, in units
  *   of 0.01 ppm (read-only); 0x8000 when invalid.
+ * - 0x0A Measurement count: windows evaluated by the PhaseMeter, modulo
+ *   256, common to all channels (read-only).
  * - 0x0B Count of PLL updates, modulo 256, common to all channels
  *   (read-only).
  * - 0x0C..0x0F PLL status (read-only): word sent (13 bits), comparator
@@ -83,12 +85,18 @@ import rclkmeter;
  *   take effect at the end of the transfer: 0x10 control bits, 0x12/0x13 Kp,
  *   0x14/0x15 Ki (1/s), 0x16/0x17 Kd (s), each unsigned Q8.8 little endian,
  *   0x18 Dmax (1..255), 0x1A/0x1B target phase, signed, 1/65536 period.
+ * - 0x20 Receive path: bit 0 BYPASS, port A takes the receiver (DIR) output
+ *   instead of the SRC output (Channel::setBypass), takes effect at the end
+ *   of the transfer; bit 6 RXLOCK (read-only): at least PhaseMeter::minBlocks
+ *   blocks received in the latest window, the latest without UNLOCK; bit 7
+ *   (read-only): the bypass is in effect. Reading it clears
+ *   ServiceRequest::RXLOCK_CHANGED of the channel.
  * 0x04..0x0F of all channels are latched at the start of a read transfer.
  */
-export class BoardControl : public lpc865::I2cTarget::Callback {
+export class BoardControl : public lpc865::I2cTarget::Callback, public PhaseMeter::Listener {
 public:
     static constexpr uint8_t address = 0x74;
-    static constexpr uint8_t firmwareVersion = 0x05;
+    static constexpr uint8_t firmwareVersion = 0x06;
 
     static constexpr uint32_t mclkDefault = 24576000;   //!< Hz, as in the SRC4392 initialization
     static constexpr uint32_t mclkMin = 10000000;       //!< Hz
@@ -121,9 +129,18 @@ public:
         VPHANTOM = 0x03,    //!< Phantom voltage, 0.1 V units, read-only
         PHASE = 0x04,       //!< Phase, 4 bytes, 1/65536 frame, read-only
         FREQ = 0x08,        //!< Frequency deviation, 2 bytes, 0.01 ppm, read-only
+        MEASCOUNT = 0x0A,   //!< Measurement count, read-only
         PLLCOUNT = 0x0B,    //!< PLL update count, read-only
         PLLSTAT = 0x0C,     //!< PLL status, 4 bytes, read-only
         PLLPAR = 0x10,      //!< PLL parameters, 12 bytes
+        RXPATH = 0x20,      //!< Receive path: SRC bypass, receiver lock
+    };
+
+    /** Bits of the receive path register. */
+    enum RxPathBits : uint8_t {
+        BYPASS = 0x01,      //!< Port A takes the receiver (DIR) output instead of the SRC output
+        RXLOCK = 0x40,      //!< Read-only: the receiver is locked
+        BYPASSED = 0x80,    //!< Read-only: the bypass is in effect
     };
 
     /** Fields of the channel mode registers. */
@@ -143,6 +160,8 @@ public:
     void deselect() override;
     uint8_t getTxByte() override;
     void putRxByte(uint8_t) override;
+
+    void measured() override;   //!< After each measurement window: receiver lock
 
     BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll, WordClock &wclk, RclkSource &rclk, RclkMeter &rclkMeter);
 
@@ -180,6 +199,10 @@ private:
     uint8_t pllDirty_;          //!< Channels whose PLL parameters were written in this transfer (bit mask)
     Pll::Status pllStat_[channels]; //!< PLL status, latched at the start of a read transfer
     uint8_t pllCount_;          //!< PLL update count, likewise
+    uint8_t measCount_;         //!< Measurement count, likewise
+    uint8_t rxPath_[channels];  //!< Receive path registers as written (BYPASS)
+    uint8_t rxPathDirty_;       //!< Channels whose receive path was written in this transfer (bit mask)
+    bool volatile rxLock_[channels];    //!< Receiver lock, as of the latest measurement
     std::span<Channel> chans_;
     ServiceRequest &sr_;
     PhantomMonitor &phantom_;
