@@ -1,0 +1,83 @@
+# AES42HAT hardware: open points for the next revision
+
+Open points and ideas for the next hardware revision, collected from bench
+measurements on rev 0.2. Known errors of a released revision belong in
+[ERRATA.md](ERRATA.md); this list holds what is still to be decided or tried.
+State: 2026-12-21.
+
+## Clock synthesizer
+
+- **Configure once, steer through CLK_IN only.** Every change of the CS2000's
+  effective ratio during operation sets Unlock and re-acquires lock (datasheet
+  sections 4.2 and 5.6.2). Measured in synthesizer mode with steps of
+  ±1 LSB (0.39 ppm):
+  - Freeze bit and a 4-byte write: phase disturbance of 2..24 µs.
+  - 4-byte write without Freeze: 0.4..28 µs. Atomicity of the write makes no
+    difference.
+  - Switching RSel to a prepared second ratio register: worst; 2 of 5
+    switches gave jumps over 1 ms, and receiver A briefly lost lock.
+
+  Fine steering therefore goes through the clock at CLK_IN (RCLK), with the
+  synthesizer in hybrid mode. With the Pi's GPCLK2 on RCLK, changes of the
+  GPCLK2 divider during operation were free of disturbance: no Unlock, no phase
+  excursion. The design should not rely on rewriting ratio registers during
+  operation.
+- **CS2000 is obsolete; evaluate the CS2500 on one prototype** and compare:
+  - ratio changes during operation (Unlock, phase disturbance);
+  - phase exactness in hybrid mode with exact ratios. CS2000: RXCKO /8
+    (3.072 MHz) is phase-locked within ±0.0002 ppm, while /1, /2 and /4 keep a
+    residual offset of +0.015..+0.03 ppm, i.e. one slipped sample every 10 to 25
+    minutes at 48 kHz;
+  - lower frequency limit of CLK_IN. CS2000: locks down to 16.6 Hz, not at
+    15.6 Hz (datasheet: 50 Hz);
+  - Unlock indicator when CLK_IN is missing or unsuitable. CS2000: still
+    reports "locked" below its lower limit, and with CLK_IN missing while it
+    falls back to the static ratio.
+- **THAT7200** as a further option, if it is ever released.
+
+## PPS input for the controller (not decided)
+
+Goal: lock the transmit clock to a PPS from a GPS receiver or GPSDO, or from
+the CM5 PHY's SYNC_OUT (PTP). Today the Pi compares the PPS with BLS through
+GPIO timestamps and PTP clock reads. A test against SYNC_OUT on the scope
+measured 250 ns rms, plus a constant offset of 41.6 µs that has to be
+calibrated. A capture in the controller's FTM0 timebase, interpolated between
+the neighbouring BLS captures, would bring this down to tens of ns.
+
+Only FTM0 channel 1 is free: CH0 captures BLS, CH2..CH5 the INTx signals, and
+FTM1 drives MODA..MODD. CH1 can use pin P0_18 (MISO), P1_2 (~CSC) or P0_16
+(MODB). Two options:
+
+- **Dedicated PPS input on FTM0 CH1** (proposal). Free one of the three pins by
+  moving its function: MISO and ~CSC can be moved through the switch matrix,
+  MODB can only move to P1_9. Input stage:
+  - Schmitt trigger with hysteresis;
+  - high impedance, with jumper-selectable termination (50/75 Ω), so that weak
+    sources like SYNC_OUT are not loaded;
+  - 5 V tolerant, threshold around 1.2..1.5 V. The GPSDO PPS at hand gives
+    2.2 V high.
+
+  Sources: a coax connector for GPS receivers and GPSDOs, and a header pin for
+  the CM5 SYNC_OUT or a Pi GPIO. The controller measures; the Pi runs the loop
+  and steers GPCLK2 → RCLK. RCLK and ACLK keep their present roles.
+- **Swap TP9 (PIO0_9) and MISO (PIO0_18)**, so that FTM0 CH1 timestamps the
+  divided ACLK (CLKOUT), and route a PPS through J94 → RCLK → CS2000 AUX_OUT →
+  ACLK. Drawbacks:
+  - RCLK is then occupied by the PPS and can't carry GPCLK2 as the actuator;
+  - ACLK no longer carries the 10 MHz reference for the receivers;
+  - the only free FTM0 channel is used up.
+
+  The RCLK frequency measurement already works without CH1 (pin interrupt →
+  DMA copies the FTM0 count).
+
+## Wordclock input J94
+
+- **Add hysteresis.** The SN74LV1T125 switches at about 1.1 V at J94 without
+  noticeable hysteresis. Near the threshold, edges are counted twice (square
+  wave 1.08..1.14 V, sine 1.2..1.32 V peak).
+- **Bandwidth.** RCLK is detected up to 30 MHz but not at 40 or 50 MHz,
+  probably because R94 (1k5) forms a low-pass with the input capacitance of D94
+  and U6. This is enough for the CS2000 (CLK_IN up to 30 MHz); check it if a
+  successor accepts higher CLK_IN rates.
+- **Weak sources.** The CM5 SYNC_OUT can't drive the 75 Ω termination
+  (R96 || R97).
