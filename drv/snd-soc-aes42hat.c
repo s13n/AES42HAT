@@ -773,6 +773,18 @@ static int aes42hat_vphantom_get(struct snd_kcontrol *kcontrol, struct snd_ctl_e
  * and the right at odd addresses, each byte bit-reversed (data sheet,
  * tables 5..8). ALSA's IEC958 status has the first transmitted bit in bit 0.
  */
+/*
+ * Back to page 0 (control registers) after a channel status access, the page
+ * others (the test tools) assume.
+ */
+static void src_page0(struct aes42hat *hat, int ch)
+{
+	u8 sel[2] = { SRC_PAGE, 0 };
+	struct i2c_msg m = { .addr = SRC_ADDR(ch), .len = 2, .buf = sel };
+
+	i2c_transfer(hat->ctl->adapter, &m, 1);
+}
+
 static int src_cs_read(struct aes42hat *hat, int ch, u8 page, u8 *status)
 {
 	u8 sel[2] = { SRC_PAGE, page }, reg = SRC_INC | 0x00, buf[48];
@@ -786,6 +798,7 @@ static int src_cs_read(struct aes42hat *hat, int ch, u8 page, u8 *status)
 	ret = i2c_transfer(hat->ctl->adapter, &m0, 1);
 	if (ret == 1)
 		ret = i2c_transfer(hat->ctl->adapter, m1, 2);
+	src_page0(hat, ch);
 	if (ret < 0)
 		return ret;
 	if (ret != 2)
@@ -808,6 +821,7 @@ static int src_cs_write(struct aes42hat *hat, int ch, const u8 *status)
 	ret = i2c_transfer(hat->ctl->adapter, &m0, 1);
 	if (ret == 1)
 		ret = i2c_transfer(hat->ctl->adapter, &m1, 1);
+	src_page0(hat, ch);
 	if (ret < 0)
 		return ret;
 	return ret == 1 ? 0 : -EIO;

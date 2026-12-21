@@ -175,8 +175,8 @@ class Hat:
     # SRC4392 passthrough; the MSB of the register address is the INC bit
     def src_read(self, ch, reg, n=1, page=0):
         addr = ADDR_CHANNEL + ch
-        if page:
-            self.bus.write_regs(addr, 0x7F, [page])
+        # always select the page: someone else (the driver) may have left another one
+        self.bus.write_regs(addr, 0x7F, [page])
         try:
             # one transfer, so the controller doesn't update the data meanwhile
             return self.bus.read_regs(addr, 0x80 | reg, n)
@@ -186,8 +186,7 @@ class Hat:
 
     def src_write(self, ch, reg, values, page=0):
         addr = ADDR_CHANNEL + ch
-        if page:
-            self.bus.write_regs(addr, 0x7F, [page])
+        self.bus.write_regs(addr, 0x7F, [page])
         try:
             self.bus.write_regs(addr, 0x80 | reg, values)
         finally:
