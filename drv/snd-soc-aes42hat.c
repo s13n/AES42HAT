@@ -27,6 +27,14 @@
  * the nominal rate of an external source (0: internal), "Clock Locked" the
  * lock state of the CS2000.
  *
+ * Per channel A..D: "AES x Phantom Power Switch", "AES x Remote Mode"
+ * (AES42 mode 2 or 3), "AES x Mic Sync Switch" (mode 2 PLL), and read-only
+ * "AES x Signal" (blocks received), "AES x Deviation" (received rate
+ * against the transmitted one, 0.01 ppm; -32768: no signal), "AES x
+ * Phantom Voltage" (0.1 V; reading it clears the channel's phantom fault
+ * service request). "IEC958 Capture Default" and "IEC958 Playback Default"
+ * with index 0..3 are the received and transmitted channel status.
+ *
  * Optional GPIOs: reset-gpios is the control processor's reset (GPIO12 on
  * the Pi, active low), released at probe; while the driver holds it, ISP
  * flashing through the UART needs the driver unbound first (SWD flashing
@@ -38,6 +46,7 @@
  * data sheet SBFS029D.
  */
 
+#include <linux/bitrev.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
@@ -46,6 +55,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/unaligned.h>
+#include <sound/asoundef.h>
 #include <sound/control.h>
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
@@ -63,9 +73,17 @@
 #define CTL_MEAS_VALID		0x40
 #define CTL_MEAS_RES		0x21	/* 15 bytes of results */
 #define CTL_CHANNEL(n)		(0x40 + 0x30 * (n))
+#define CTL_CH_MODE		0x00	/* mode bits, see below */
+#define CTL_CH_VPHANTOM		0x03	/* phantom voltage, 0.1 V; reading clears PHANTOM_FAULT */
 #define CTL_CH_PHASE		0x04	/* 4 bytes, 0x80000000 when invalid */
+#define CTL_CH_FREQ		0x08	/* 2 bytes, 0.01 ppm, 0x8000 when invalid */
+#define MODE_PHANTOM		0x10
+#define MODE_REMOTE3		0x20	/* remote control mode 3 instead of mode 2 */
+#define MODE_SYNC		0x80	/* mode 2 PLL (direct command 3) */
 #define CTL_MIN_VERSION		5
 #define SRC_ADDR(n)		(0x70 + (n))	/* SRC4392 register access through the controller */
+#define SRC_PAGE		0x7f	/* page select: 0 control, 1 receive C/U, 2 transmit C/U */
+#define SRC_INC			0x80	/* auto increment of the register address */
 #define SRC_RXSTAT1		0x13	/* bits 1..0 RXCKR: 1, 2, 3 = PLL2 output 128, 256, 512 fs */
 
 /* CS2000 registers (I2C 0x4f) */
@@ -100,6 +118,8 @@ static const char * const aes42hat_source_texts[] = {
 static const unsigned int aes42hat_nominal_rates[] = {
 	32000, 44100, 48000, 64000, 88200, 96000, 128000, 176400, 192000,
 };
+
+#define AES42HAT_CHANNELS	4
 
 struct aes42hat {
 	struct i2c_client *ctl;		/* control processor, board control */
@@ -546,6 +566,256 @@ static int aes42hat_locked_get(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	return 0;
 }
 
+
+/* --- channel controls ------------------------------------------------------ */
+
+/*
+ * private_value of a channel control: channel in bits 15..8, kind or mode
+ * bit in bits 7..0.
+ */
+#define CH_PV(ch, x)		((ch) << 8 | (x))
+#define PV_CH(pv)		((int)((pv) >> 8 & 0xff))
+#define PV_X(pv)		((u8)((pv) & 0xff))
+
+static int ctl_ch_read(struct aes42hat *hat, int ch, u8 off, u8 *buf, int n)
+{
+	return ctl_read(hat, CTL_CHANNEL(ch) + off, buf, n);
+}
+
+static int aes42hat_mode_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	unsigned long pv = kcontrol->private_value;
+	u8 mode;
+	int ret = ctl_ch_read(hat, PV_CH(pv), CTL_CH_MODE, &mode, 1);
+
+	if (ret)
+		return ret;
+	if (PV_X(pv) == MODE_REMOTE3)
+		uc->value.enumerated.item[0] = !!(mode & MODE_REMOTE3);
+	else
+		uc->value.integer.value[0] = !!(mode & PV_X(pv));
+	return 0;
+}
+
+static int aes42hat_mode_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	unsigned long pv = kcontrol->private_value;
+	u8 bit = PV_X(pv), mode, val;
+	bool on = bit == MODE_REMOTE3 ? uc->value.enumerated.item[0] : uc->value.integer.value[0];
+	int ret;
+
+	mutex_lock(&hat->lock);
+	ret = ctl_ch_read(hat, PV_CH(pv), CTL_CH_MODE, &mode, 1);
+	if (ret)
+		goto out;
+	val = on ? mode | bit : mode & ~bit;
+	if (val == mode)
+		goto out;	/* ret = 0: unchanged */
+	ret = i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(PV_CH(pv)) + CTL_CH_MODE, val);
+	if (!ret)
+		ret = 1;
+out:
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+static const char * const aes42hat_remote_texts[] = { "Mode 2", "Mode 3" };
+
+static int aes42hat_remote_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	return snd_ctl_enum_info(uinfo, 1, ARRAY_SIZE(aes42hat_remote_texts), aes42hat_remote_texts);
+}
+
+static int aes42hat_signal_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	int ret = ctl_channel_receiving(kctl_hat(kcontrol), PV_CH(kcontrol->private_value));
+
+	if (ret < 0)
+		return ret;
+	uc->value.integer.value[0] = ret;
+	return 0;
+}
+
+static int aes42hat_dev_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = 1;
+	uinfo->value.integer.min = -32768;	/* -32768: no signal */
+	uinfo->value.integer.max = 32767;
+	return 0;
+}
+
+static int aes42hat_dev_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	u8 buf[2];
+	int ret = ctl_ch_read(kctl_hat(kcontrol), PV_CH(kcontrol->private_value), CTL_CH_FREQ, buf, 2);
+
+	if (ret)
+		return ret;
+	uc->value.integer.value[0] = (s16)(buf[0] | buf[1] << 8);
+	return 0;
+}
+
+static int aes42hat_vphantom_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = 1;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = 255;
+	return 0;
+}
+
+static int aes42hat_vphantom_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	u8 v;
+	int ret = ctl_ch_read(kctl_hat(kcontrol), PV_CH(kcontrol->private_value), CTL_CH_VPHANTOM, &v, 1);
+
+	if (ret)
+		return ret;
+	uc->value.integer.value[0] = v;
+	return 0;
+}
+
+/*
+ * Channel status through the controller's image of the SRC4392 buffers:
+ * page 1 receive, page 2 transmit, 0x00..0x2F, the left subchannel at even
+ * and the right at odd addresses, each byte bit-reversed (data sheet,
+ * tables 5..8). ALSA's IEC958 status has the first transmitted bit in bit 0.
+ */
+static int src_cs_read(struct aes42hat *hat, int ch, u8 page, u8 *status)
+{
+	u8 sel[2] = { SRC_PAGE, page }, reg = SRC_INC | 0x00, buf[48];
+	struct i2c_msg m0 = { .addr = SRC_ADDR(ch), .len = 2, .buf = sel };
+	struct i2c_msg m1[2] = {
+		{ .addr = SRC_ADDR(ch), .len = 1, .buf = &reg },
+		{ .addr = SRC_ADDR(ch), .flags = I2C_M_RD, .len = sizeof(buf), .buf = buf },
+	};
+	int ret, i;
+
+	ret = i2c_transfer(hat->ctl->adapter, &m0, 1);
+	if (ret == 1)
+		ret = i2c_transfer(hat->ctl->adapter, m1, 2);
+	if (ret < 0)
+		return ret;
+	if (ret != 2)
+		return -EIO;
+	for (i = 0; i < 24; i++)
+		status[i] = bitrev8(buf[2 * i]);	/* left subchannel */
+	return 0;
+}
+
+static int src_cs_write(struct aes42hat *hat, int ch, const u8 *status)
+{
+	u8 sel[2] = { SRC_PAGE, 2 }, buf[1 + 48];
+	struct i2c_msg m0 = { .addr = SRC_ADDR(ch), .len = 2, .buf = sel };
+	struct i2c_msg m1 = { .addr = SRC_ADDR(ch), .len = sizeof(buf), .buf = buf };
+	int ret, i;
+
+	buf[0] = SRC_INC | 0x00;
+	for (i = 0; i < 24; i++)
+		buf[1 + 2 * i] = buf[2 + 2 * i] = bitrev8(status[i]);	/* both subchannels */
+	ret = i2c_transfer(hat->ctl->adapter, &m0, 1);
+	if (ret == 1)
+		ret = i2c_transfer(hat->ctl->adapter, &m1, 1);
+	if (ret < 0)
+		return ret;
+	return ret == 1 ? 0 : -EIO;
+}
+
+static int aes42hat_iec958_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_IEC958;
+	uinfo->count = 1;
+	return 0;
+}
+
+static int aes42hat_iec958_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	unsigned long pv = kcontrol->private_value;
+	int ret;
+
+	mutex_lock(&hat->lock);
+	ret = src_cs_read(hat, PV_CH(pv), PV_X(pv), uc->value.iec958.status);
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+static int aes42hat_iec958_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	int ch = PV_CH(kcontrol->private_value);
+	u8 old[24];
+	int ret;
+
+	mutex_lock(&hat->lock);
+	ret = src_cs_read(hat, ch, 2, old);
+	if (!ret && memcmp(old, uc->value.iec958.status, sizeof(old))) {
+		ret = src_cs_write(hat, ch, uc->value.iec958.status);
+		if (!ret)
+			ret = 1;
+	}
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+#define RO_VOLATILE	(SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE)
+
+#define AES42HAT_CHANNEL_CONTROLS(ch, letter)						\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Phantom Power Switch",	\
+	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_mode_get,			\
+	  .put = aes42hat_mode_put, .private_value = CH_PV(ch, MODE_PHANTOM) },		\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Remote Mode",	\
+	  .info = aes42hat_remote_info, .get = aes42hat_mode_get,			\
+	  .put = aes42hat_mode_put, .private_value = CH_PV(ch, MODE_REMOTE3) },		\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Mic Sync Switch",	\
+	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_mode_get,			\
+	  .put = aes42hat_mode_put, .private_value = CH_PV(ch, MODE_SYNC) },		\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Signal",		\
+	  .access = RO_VOLATILE, .info = snd_ctl_boolean_mono_info,			\
+	  .get = aes42hat_signal_get, .private_value = CH_PV(ch, 0) },			\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Deviation",	\
+	  .access = RO_VOLATILE, .info = aes42hat_dev_info,				\
+	  .get = aes42hat_dev_get, .private_value = CH_PV(ch, 0) },			\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Phantom Voltage",	\
+	  .access = RO_VOLATILE, .info = aes42hat_vphantom_info,			\
+	  .get = aes42hat_vphantom_get, .private_value = CH_PV(ch, 0) }
+
+/* IEC958 controls with index = channel; ASoC would reset the index to 0. */
+#define AES42HAT_IEC958_CONTROLS(ch)							\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
+	  .name = SNDRV_CTL_NAME_IEC958("", CAPTURE, DEFAULT), .index = ch,		\
+	  .access = RO_VOLATILE, .info = aes42hat_iec958_info,				\
+	  .get = aes42hat_iec958_get, .private_value = CH_PV(ch, 1) },			\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
+	  .name = SNDRV_CTL_NAME_IEC958("", PLAYBACK, DEFAULT), .index = ch,		\
+	  .info = aes42hat_iec958_info, .get = aes42hat_iec958_get,			\
+	  .put = aes42hat_iec958_put, .private_value = CH_PV(ch, 2) }
+
+static const struct snd_kcontrol_new aes42hat_iec958_controls[] = {
+	AES42HAT_IEC958_CONTROLS(0),
+	AES42HAT_IEC958_CONTROLS(1),
+	AES42HAT_IEC958_CONTROLS(2),
+	AES42HAT_IEC958_CONTROLS(3),
+};
+
+/* Component probe: add the IEC958 controls straight to the card (private
+ * data = component, like the component controls). */
+static int aes42hat_component_probe(struct snd_soc_component *component)
+{
+	struct snd_card *card = component->card->snd_card;
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(aes42hat_iec958_controls); i++) {
+		ret = snd_ctl_add(card, snd_ctl_new1(&aes42hat_iec958_controls[i], component));
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 static SOC_ENUM_SINGLE_EXT_DECL(aes42hat_source_enum, aes42hat_source_texts);
 
 static const struct snd_kcontrol_new aes42hat_controls[] = {
@@ -564,6 +834,10 @@ static const struct snd_kcontrol_new aes42hat_controls[] = {
 		.info = snd_ctl_boolean_mono_info,
 		.get = aes42hat_locked_get,
 	},
+	AES42HAT_CHANNEL_CONTROLS(0, "A"),
+	AES42HAT_CHANNEL_CONTROLS(1, "B"),
+	AES42HAT_CHANNEL_CONTROLS(2, "C"),
+	AES42HAT_CHANNEL_CONTROLS(3, "D"),
 };
 
 /* --- DAI ----------------------------------------------------------------- */
@@ -660,6 +934,7 @@ static struct snd_soc_dai_driver aes42hat_dai = {
 
 static const struct snd_soc_component_driver aes42hat_component = {
 	.name = "aes42hat",
+	.probe = aes42hat_component_probe,
 	.controls = aes42hat_controls,
 	.num_controls = ARRAY_SIZE(aes42hat_controls),
 	.endianness = 1,
