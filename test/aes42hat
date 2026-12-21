@@ -9,11 +9,13 @@ Run "aes42hat --help" or "aes42hat <command> --help" for usage.
 
 import argparse
 import ctypes
+import math
 import fcntl
 import json
 import os
 import sys
 import time
+from fractions import Fraction
 
 import aes3cs
 import aes42ud
@@ -33,7 +35,18 @@ REG_RCLKMEAS = 0x20     # RCLK measurement: write gate (10 ms), read status; res
 MEAS_BUSY, MEAS_VALID, MEAS_NOSIGNAL, MEAS_TOOSLOW = 0x80, 0x40, 0x20, 0x10
 FTM_RATE = 7.5e6        # nominal FTM0 count rate (FRO, +/-1 %)
 ADDR_CS2000 = 0x4F      # clock synthesizer
-CS2000_DEVCFG1 = 0x03   # bits 2..1 AuxOutSrc: 0 RefClk, 1 CLK_IN, 2 CLK_OUT, 3 lock
+CS2000_DEVCTRL = 0x02   # bit 7 Unlock (sticky until read)
+CS2000_DEVCFG1 = 0x03   # bits 7..5 RModSel, 4..3 RSel, 2..1 AuxOutSrc (0 RefClk, 1 CLK_IN), 0 EnDevCfg1
+CS2000_DEVCFG2 = 0x04   # bits 2..1 LockClk, 0 FracNSrc
+CS2000_GLOBAL = 0x05    # bit 3 Freeze, bit 0 EnDevCfg2
+CS2000_RATIO = 0x06     # Ratio 0..3, 4 bytes each, MSB first
+CS2000_FUNC1 = 0x16     # bit 7 ClkSkipEn, bits 4..3 RefClkDiv
+CS2000_FUNC2 = 0x17     # bit 4 ClkOutUnl, bit 3 LFRatioCfg (1: 12.20 for CLK_IN)
+CS2000_FUNC3 = 0x1E     # bits 6..4 ClkIn_BW (1 Hz << n)
+CS2000_INCR = 0x80      # memory address pointer auto-increment
+CS2000_REFCLK = 10_000_000  # timing reference (10 MHz crystal or external)
+CS2000_RMOD = {0: Fraction(1), 1: Fraction(2), 2: Fraction(4), 3: Fraction(8),
+               4: Fraction(1, 2), 5: Fraction(1, 4), 6: Fraction(1, 8), 7: Fraction(1, 16)}
 WIEN_GPIO = 5           # Pi GPIO driving ~WIEN (wordclock input buffer enable, active low)
 REG_SRMASK = 0x04       # 8 bytes
 REG_CONSOLE = 0x0C      # console target channel, 0xFF = none
@@ -846,17 +859,19 @@ def cmd_rclk(hat, args):
     emit(args, obj, [text])
 
 
-def cmd_measure(hat, args):
-    gate = round(args.gate * 100)
+def measure(hat, gate_s, rclk):
+    """Run a frequency measurement at the controller's CLKIN. Returns a dict
+    (see cmd_measure); "error" is set if it failed."""
+    gate = round(gate_s * 100)
     if not 1 <= gate <= 255:
         raise Error("gate time must be 0.01 .. 2.55 s")
     old = None
-    if args.rclk:           # route RCLK (CS2000 CLK_IN) to ACLK = CLKIN of the controller
+    if rclk:                # route RCLK (CS2000 CLK_IN) to ACLK = CLKIN of the controller
         old = hat.bus.read_regs(ADDR_CS2000, CS2000_DEVCFG1, 1)[0]
         hat.bus.write_regs(ADDR_CS2000, CS2000_DEVCFG1, [(old & ~0x06) | 0x02])
     try:
         hat.board_write(REG_RCLKMEAS, gate)
-        deadline = time.monotonic() + args.gate + 1.0
+        deadline = time.monotonic() + gate_s + 1.0
         time.sleep(0.01)
         while (st := hat.board_read(REG_RCLKMEAS)[0]) & MEAS_BUSY:
             if time.monotonic() > deadline:
@@ -867,10 +882,7 @@ def cmd_measure(hat, args):
             hat.bus.write_regs(ADDR_CS2000, CS2000_DEVCFG1, [old])
     if not st & MEAS_VALID:
         reason = "no signal" if st & MEAS_NOSIGNAL else "signal too slow" if st & MEAS_TOOSLOW else f"status 0x{st:02X}"
-        if args.json:
-            print(json.dumps({"valid": False, "error": reason}))
-            return 1
-        raise Error(f"measurement failed: {reason}")
+        return {"valid": False, "error": reason}
     r = hat.board_read(REG_RCLKMEAS + 1, 15)
     div = r[0]
     ref_blocks = int.from_bytes(r[1:3], "little")
@@ -880,14 +892,241 @@ def cmd_measure(hat, args):
     obj = {"valid": True, "div": div, "cycles": cycles, "ticks": ticks,
            "ref_ticks": ref_ticks, "ref_blocks": ref_blocks,
            "hz_fro": cycles / ticks * FTM_RATE}
-    lines = [f"{obj['hz_fro']:.1f} Hz (FRO time base, +/-1 %), CLKOUT divider {div}, {cycles} cycles"]
     if ref_blocks:
-        ratio = cycles / ticks * ref_ticks / (ref_blocks * 192)   # RCLK cycles per transmit frame
-        obj["fs_ratio"] = ratio
+        obj["fs_ratio"] = cycles / ticks * ref_ticks / (ref_blocks * 192)  # RCLK cycles per transmit frame
+        obj["fs_fro"] = ref_blocks * 192 / ref_ticks * FTM_RATE
+    return obj
+
+
+def cmd_measure(hat, args):
+    obj = measure(hat, args.gate, args.rclk)
+    if not obj["valid"]:
+        if args.json:
+            print(json.dumps(obj))
+            return 1
+        raise Error(f"measurement failed: {obj['error']}")
+    lines = [f"{obj['hz_fro']:.1f} Hz (FRO time base, +/-1 %), CLKOUT divider {obj['div']}, {obj['cycles']} cycles"]
+    if "fs_ratio" in obj:
+        ratio = obj["fs_ratio"]
         lines.append(f"{ratio:.6f} x transmit frame rate")
         if args.fs:
             obj["hz"] = ratio * args.fs
             lines.append(f"{ratio * args.fs:.3f} Hz at fs = {args.fs:g} Hz")
+    emit(args, obj, lines)
+
+
+# --- Clock synthesizer locking to RCLK -------------------------------------
+
+def nominal_candidates():
+    """Nominal frequencies a reference may snap to, 50 Hz .. 30 MHz (the
+    CS2000's CLK_IN range): audio rates 32/44.1/48 kHz times 2^k times 1 or
+    3 (wordclocks, bit clocks, master clocks, RXCKO), video and mains frame
+    rates, the same pulled by 1000/1001 and 1001/1000, and decimal lab
+    references (1, 2, 5 times 10^k Hz)."""
+    c = set()
+    for base in (32000, 44100, 48000):
+        for k in range(-12, 12):
+            for m in (1, 3):
+                c.add(Fraction(base * m) * Fraction(2) ** k)
+    c.update(Fraction(f) for f in (24, 25, 30, 50, 60))
+    for f in list(c):
+        c.add(f * Fraction(1000, 1001))
+        c.add(f * Fraction(1001, 1000))
+    for e in range(1, 8):
+        for m in (1, 2, 5):
+            c.add(Fraction(m * 10 ** e))
+    return sorted(f for f in c if 50 <= f <= 30_000_000)
+
+
+def snap(freq, tol_ppm):
+    """Nominal frequency for a measured one: the nearest candidate, if it is
+    within tol_ppm and the next one is at least 2 * tol_ppm away. Returns
+    (nominal, deviation in ppm) or raises Error."""
+    dist = sorted((abs(math.log(freq / float(c))) * 1e6, c) for c in nominal_candidates())
+    (d0, c0), (d1, c1) = dist[0], dist[1]
+    if d0 > tol_ppm:
+        raise Error(f"{freq:.3f} Hz matches no nominal frequency within {tol_ppm:g} ppm "
+                    f"(nearest {float(c0):g} Hz, {(freq / float(c0) - 1) * 1e6:+.0f} ppm); give it with --ref")
+    if d1 < 2 * tol_ppm:
+        raise Error(f"{freq:.3f} Hz is ambiguous: {float(c0):g} Hz or {float(c1):g} Hz; give it with --ref")
+    return c0, (freq / float(c0) - 1) * 1e6
+
+
+def cs2000_ratio(ratio, fmts=("12.20", "20.12"), rmod_sel=None):
+    """Best CS2000 representation of an exact ratio: (error, format, RModSel,
+    32-bit RUD). Prefers exactness, then 12.20, then R-Mod 1."""
+    best = None
+    for fmt in fmts:
+        frac, limit = (20, 1 << 12) if fmt == "12.20" else (12, 1 << 20)
+        for sel, rmod in CS2000_RMOD.items():
+            if rmod_sel is not None and sel != rmod_sel:
+                continue
+            rud = ratio / rmod
+            q = round(rud * 2 ** frac)
+            if not 0 < q < limit << frac:
+                continue
+            err = Fraction(q, 2 ** frac) * rmod / ratio - 1
+            key = (abs(err), fmt != "12.20", sel != 0)
+            if best is None or key < best[0]:
+                best = (key, (err, fmt, sel, q))
+    if best is None:
+        raise Error(f"ratio {float(ratio):g} can't be set in the CS2000")
+    return best[1]
+
+
+def cs2000_read(hat, reg, n=1):
+    return hat.bus.read_regs(ADDR_CS2000, reg | (CS2000_INCR if n > 1 else 0), n)
+
+
+def cs2000_write(hat, reg, *values):
+    hat.bus.write_regs(ADDR_CS2000, reg | (CS2000_INCR if len(values) > 1 else 0), values)
+
+
+def cs2000_state(hat):
+    cfg1, cfg2 = cs2000_read(hat, CS2000_DEVCFG1, 2)
+    ratios = cs2000_read(hat, CS2000_RATIO, 16)
+    func2 = cs2000_read(hat, CS2000_FUNC2)[0]
+    func3 = cs2000_read(hat, CS2000_FUNC3)[0]
+    rmod = CS2000_RMOD[cfg1 >> 5]
+    rsel, locksel = (cfg1 >> 3) & 3, (cfg2 >> 1) & 3
+    rud = [int.from_bytes(ratios[4 * i:4 * i + 4], "big") for i in range(4)]
+    static = Fraction(rud[rsel], 1 << 20) * rmod        # static ratio: always 12.20
+    hybrid = locksel != rsel or cfg2 & 1
+    lf = 20 if func2 & 0x08 else 12
+    return {
+        "mclk_static": static * CS2000_REFCLK,
+        "hybrid": bool(hybrid),
+        "auto": locksel != rsel,
+        "clkin_ratio": Fraction(rud[locksel], 1 << lf) * rmod,
+        "rmod": rmod, "bw": 1 << ((func3 >> 4) & 7),
+    }
+
+
+def mclk_for(fs):
+    """Master clock for a sampling rate (see README): 512, 256 or 128 fs."""
+    mult = 512 if fs <= 50000 else 256 if fs <= 100000 else 128
+    return Fraction(fs) * mult, mult
+
+
+def wait_lock(hat, timeout):
+    cs2000_read(hat, CS2000_DEVCTRL)        # clear the sticky Unlock bit
+    deadline = time.monotonic() + timeout
+    good = 0
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
+        if cs2000_read(hat, CS2000_DEVCTRL)[0] & 0x80:
+            good = 0
+        else:
+            good += 1
+            if good >= 4:       # locked for 4 polls in a row
+                return True
+    return False
+
+
+def cmd_lock(hat, args):
+    state = cs2000_state(hat)
+    if args.status:
+        lines = [f"{'hybrid PLL, locked to CLK_IN' if state['hybrid'] else 'frequency synthesizer (10 MHz reference)'}"]
+        lines.append(f"static MCLK {float(state['mclk_static']):.3f} Hz")
+        if state["hybrid"]:
+            lines.append(f"MCLK = {float(state['clkin_ratio']):.9f} x CLK_IN, loop bandwidth {state['bw']} Hz"
+                         + (", falls back to the reference without CLK_IN" if state["auto"] else ""))
+        unlock = cs2000_read(hat, CS2000_DEVCTRL)[0] & 0x80 and cs2000_read(hat, CS2000_DEVCTRL)[0] & 0x80
+        lines.append("PLL unlocked" if unlock else "PLL locked")
+        emit(args, {"hybrid": state["hybrid"], "auto": state["auto"],
+                    "mclk_static": float(state["mclk_static"]),
+                    "clkin_ratio": float(state["clkin_ratio"]), "bw": state["bw"],
+                    "locked": not unlock}, lines)
+        return
+    # Target master clock: from --fs, else the present static one, snapped
+    if args.fs:
+        mclk, mult = mclk_for(args.fs)
+    else:
+        mclk, _ = snap(float(state["mclk_static"]), 5)
+    if not 6e6 <= mclk <= 75e6:
+        raise Error(f"MCLK {float(mclk):g} Hz out of the CS2000 output range (6 .. 75 MHz)")
+    lines = []
+    obj = {"mclk": float(mclk)}
+    if args.off:
+        ref = None
+    elif args.ref:
+        try:
+            ref = Fraction(args.ref)
+        except (ValueError, ZeroDivisionError):
+            raise Error(f"invalid frequency {args.ref!r}")
+        obj["ref"] = float(ref)
+    else:
+        if state["hybrid"]:
+            raise Error("the CS2000 is locked to CLK_IN already; measure with 'lock --off' first, or give --ref")
+        m = measure(hat, args.gate, True)
+        if not m["valid"]:
+            raise Error(f"measurement failed: {m['error']}")
+        if "fs_ratio" not in m:
+            raise Error("no transmit blocks (BLS) to relate the measurement to")
+        # The transmit frame rate comes from the static MCLK (10 MHz reference)
+        mult = min((128, 256, 512), key=lambda k: abs(float(state["mclk_static"]) / k - m["fs_fro"]))
+        measured = m["fs_ratio"] * float(state["mclk_static"]) / mult
+        ref, dev = snap(measured, args.tolerance)
+        obj.update({"measured": measured, "ref": float(ref), "deviation_ppm": dev})
+        lines.append(f"measured {measured:.3f} Hz, nominal {float(ref):g} Hz ({dev:+.1f} ppm)")
+    # Static ratio (fallback without CLK_IN) and CLK_IN ratio, sharing R-Mod
+    static = mclk / CS2000_REFCLK
+    if ref is None:
+        s_err, _, rsel_mod, s_rud = cs2000_ratio(static, ("12.20",), 0)
+    else:
+        if not 50 <= ref <= 30e6:
+            raise Error("the reference must be 50 Hz .. 30 MHz")
+        err, fmt, rmod_sel, rud = cs2000_ratio(mclk / ref)
+        s_err, _, _, s_rud = cs2000_ratio(static, ("12.20",), rmod_sel)
+        obj.update({"ratio": float(mclk / ref), "format": fmt, "rmod": float(CS2000_RMOD[rmod_sel]),
+                    "error_ppb": float(err) * 1e9})
+        lines.append(f"MCLK {float(mclk):.0f} Hz = {float(mclk / ref):.9f} x {float(ref):g} Hz: {fmt}, "
+                     f"R-Mod {CS2000_RMOD[rmod_sel]}, " + ("exact" if err == 0 else f"error {float(err) * 1e9:+.3f} ppb"))
+    obj["static_error_ppm"] = float(s_err) * 1e6
+    if args.dry_run:
+        emit(args, obj, lines)
+        return
+    cfg1 = cs2000_read(hat, CS2000_DEVCFG1)[0]
+    func1 = cs2000_read(hat, CS2000_FUNC1)[0]
+    func2 = cs2000_read(hat, CS2000_FUNC2)[0]
+    cs2000_write(hat, CS2000_GLOBAL, 0x09)              # Freeze, EnDevCfg2
+    if ref is None:
+        # Frequency synthesizer from the reference: Ratio 0, R-Mod 1, manual
+        cs2000_write(hat, CS2000_RATIO, *s_rud.to_bytes(4, "big"))
+        cs2000_write(hat, CS2000_DEVCFG1, (cfg1 & 0x06) | 0x01)
+        cs2000_write(hat, CS2000_DEVCFG2, 0x00)
+        cs2000_write(hat, CS2000_GLOBAL, 0x01)
+        lines.append(f"frequency synthesizer, MCLK {float(mclk):.0f} Hz from the 10 MHz reference")
+    else:
+        # Ratio 0 static (fallback), Ratio 1 for CLK_IN: automatic selection
+        cs2000_write(hat, CS2000_RATIO, *s_rud.to_bytes(4, "big"))
+        cs2000_write(hat, CS2000_RATIO + 4, *rud.to_bytes(4, "big"))
+        bw = max(0, min(7, round(math.log2(args.bw))))
+        cs2000_write(hat, CS2000_FUNC3, bw << 4)          # before acquiring lock
+        cs2000_write(hat, CS2000_FUNC1, (func1 & 0x18) | (0x80 if ref < 80000 else 0))  # clock skipping < 80 kHz
+        cs2000_write(hat, CS2000_FUNC2, (func2 & 0x10) | (0x08 if fmt == "12.20" else 0))
+        cs2000_write(hat, CS2000_DEVCFG1, rmod_sel << 5 | (cfg1 & 0x06) | 0x01)   # RSel 0
+        cs2000_write(hat, CS2000_DEVCFG2, 1 << 1 | 1)      # LockClk 1, FracNSrc 1
+        cs2000_write(hat, CS2000_GLOBAL, 0x01)
+        # Lock within 100..200 periods below 200 kHz, else 1..3 ms; plus the loop
+        timeout = max(1.0, 300 / float(ref)) + 2.0
+        locked = wait_lock(hat, timeout)
+        obj["locked"] = locked
+        lines.append("locked" if locked else f"NOT locked within {timeout:.1f} s")
+        if locked and args.verify:
+            time.sleep(0.5)
+            m = measure(hat, args.gate, True)
+            if m["valid"] and "fs_ratio" in m:
+                mult = min((128, 256, 512), key=lambda k: abs(float(mclk) / k - m["fs_fro"]))
+                expect = float(ref * mult / mclk)       # RCLK per transmit frame
+                dev = (m["fs_ratio"] / expect - 1) * 1e9
+                obj["verify_ppb"] = dev
+                lines.append(f"check: RCLK = {m['fs_ratio']:.9f} x transmit frame rate, {dev:+.1f} ppb from nominal")
+            else:
+                lines.append(f"check failed: {m.get('error', 'no transmit blocks')}")
+        if not locked:
+            emit(args, obj, lines)
+            return 1
     emit(args, obj, lines)
 
 
@@ -960,6 +1199,26 @@ def main(argv=None):
     s.add_argument("--rclk", action="store_true", help="measure RCLK (CS2000 AUX_OUT = CLK_IN)")
     s.add_argument("--fs", type=float, help="nominal transmit frame rate in Hz, for an absolute result")
     s.set_defaults(func=cmd_measure)
+
+    s = sub.add_parser("lock", help="lock the clock synthesizer (MCLK) to RCLK, or back to the reference",
+                       description="Sets the CS2000 to hybrid PLL mode with MCLK = R x RCLK. The reference "
+                       "frequency is given with --ref, or else measured (see 'measure --rclk', relative to "
+                       "the present MCLK from the 10 MHz reference) and snapped to the nearest nominal "
+                       "frequency (audio rates times 2^k or 3 x 2^k, 24/25/30/50/60 Hz, 1000/1001 pulls, "
+                       "1/2/5 x 10^k Hz) within --tolerance. MCLK follows from --fs (512/256/128 fs), or "
+                       "stays as it is. R uses the format and R-Mod that represent it best; the static "
+                       "ratio stays as fallback without CLK_IN. Select the RCLK source with 'rclk' first.")
+    s.add_argument("--ref", help="nominal reference frequency in Hz, also as a fraction such as "
+                   "60000/1001 (no measurement)")
+    s.add_argument("--fs", type=float, help="transmit sampling rate in Hz (default: as it is)")
+    s.add_argument("--tolerance", type=float, default=300, help="snapping window in ppm (default 300)")
+    s.add_argument("--bw", type=float, default=1, help="minimum loop bandwidth, 1..128 Hz (default 1)")
+    s.add_argument("-g", "--gate", type=float, default=1.0, help="measurement gate time in s (default 1)")
+    s.add_argument("--verify", action="store_true", help="measure RCLK again after locking")
+    s.add_argument("-n", "--dry-run", action="store_true", help="only compute, don't change the CS2000")
+    s.add_argument("--off", action="store_true", help="back to the frequency synthesizer (10 MHz reference)")
+    s.add_argument("--status", action="store_true", help="show the CS2000 state")
+    s.set_defaults(func=cmd_lock)
 
     s = sub.add_parser("sync", help="show the mode 2 PLL state: word sent, comparator output, phase",
                        description="Comparator output in periods of the base rate wordclock. With "
