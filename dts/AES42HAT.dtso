@@ -5,7 +5,7 @@
 // (GPIO19); four data lines go in each direction (SDI0..3 on GPIO20/22/24/26,
 // SDO0..3 on GPIO21/23/25/27), stereo per AES3 channel A..D.
 //
-// The codec driver kernel/snd-soc-aes42hat talks to the HAT's control
+// The codec driver drv/snd-soc-aes42hat talks to the HAT's control
 // processor (I2C 0x74), which configures the SRC4392 transceivers, and drives
 // the clock synthesizer (I2C 0x4f): hw_params sets the sampling rate,
 // 32..216 kHz. One PCM device plays and captures, 2..8 channels.
@@ -46,7 +46,7 @@
             status = "okay";
 
             // The control processor's board control address. The driver
-            // (kernel/snd-soc-aes42hat) also drives the clock synthesizer at
+            // (drv/snd-soc-aes42hat) also drives the clock synthesizer at
             // 0x4f; the controller's other addresses stay free for tools.
             aes42hat_codec: aes42hat@74 {
                 compatible = "ypsiphon,aes42hat";

@@ -4,6 +4,6 @@ snd-soc-aes42hat.ko
 *.mod.c
 *.cmd
 .*.cmd
-Modules.order
+modules.order
 Module.symvers
 .module-common.o
