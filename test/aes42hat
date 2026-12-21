@@ -28,6 +28,8 @@ ADDR_REMOTE = 0x76      # remote command buffers, 64 bytes per channel
 REG_VERSION = 0x01
 REG_RATE = 0x02         # transmit rate factor (bits 1..0), bit 7 WCLK running
 RATES = {0: "off", 1: "single", 2: "double", 3: "quad"}
+REG_RCLK = 0x03         # RCLK source: bits 2..0 channel + 1, bits 5..4 RXCKOD, bit 7 in effect
+WIEN_GPIO = 5           # Pi GPIO driving ~WIEN (wordclock input buffer enable, active low)
 REG_SRMASK = 0x04       # 8 bytes
 REG_CONSOLE = 0x0C      # console target channel, 0xFF = none
 REG_PLLINT = 0x10       # PLL interval in bit periods (all channels)
@@ -766,6 +768,79 @@ def cmd_rate(hat, args):
     emit(args, obj, [f"{f} ({RATES[f]}), WCLK {'running' if v & 0x80 else 'off' if f == 0 else 'not running'}"])
 
 
+def pinctrl(*args):
+    """Run the Raspberry Pi pinctrl tool (needs root, so via sudo -n). Unlike
+    gpioset, it leaves the pin state in place after exiting."""
+    import subprocess
+    cmd = ["pinctrl", *map(str, args)]
+    if os.geteuid() != 0:
+        cmd = ["sudo", "-n", *cmd]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Error(f"{' '.join(cmd)}: {r.stderr.strip() or r.returncode}")
+    return r.stdout
+
+
+def wien_state():
+    """'enabled' if ~WIEN is driven low, 'disabled' if driven high,
+    'undriven' if GPIO5 isn't an output (the pull-up keeps it disabled)."""
+    out = pinctrl("get", WIEN_GPIO)     # e.g. " 5: op dh pu | hi // GPIO5 = output"
+    fields = out.split("|")[0].split()
+    if "op" not in fields:
+        return "undriven"
+    return "enabled" if "dl" in fields else "disabled"
+
+
+def set_wien(enable):
+    pinctrl("set", WIEN_GPIO, "op", "dl" if enable else "dh")
+
+
+RCLK_DIVS = {1: 0, 2: 1, 4: 2, 8: 3}
+
+
+def cmd_rclk(hat, args):
+    if args.source is not None:
+        src = args.source.lower()
+        if src in ("off", "none"):
+            sel = 0
+        elif src == "wck":
+            sel = 0
+        else:
+            sel = parse_channel(args.source) + 1
+        if args.div not in RCLK_DIVS:
+            raise Error("divider must be 1, 2, 4 or 8")
+        # No two drivers on RCLK: the wordclock input buffer goes off first,
+        # and comes on only once no channel drives RXCKO any more.
+        set_wien(False)
+        hat.board_write(REG_RCLK, sel | RCLK_DIVS[args.div] << 4)
+        deadline = time.monotonic() + 0.5
+        while not hat.board_read(REG_RCLK)[0] & 0x80:
+            if time.monotonic() > deadline:
+                raise Error("RCLK selection didn't take effect (WIEN left disabled)")
+            time.sleep(0.005)
+        if src == "wck":
+            set_wien(True)
+        if not args.verbose:
+            return
+    v = hat.board_read(REG_RCLK)[0]
+    sel = v & 0x07
+    div = 1 << ((v >> 4) & 0x03)
+    wien = wien_state()
+    if 1 <= sel <= 4:
+        source = CHANNELS[sel - 1]
+    elif wien == "enabled":
+        source = "wck"
+    else:
+        source = "off"
+    obj = {"source": source, "div": div, "applied": bool(v & 0x80), "wien": wien}
+    text = f"{source}" + (f", RXCKO divided by {div}" if 1 <= sel <= 4 else "")
+    if not v & 0x80:
+        text += " (not yet in effect)"
+    if 1 <= sel <= 4 and wien == "enabled":
+        text += " -- CONFLICT: wordclock input enabled as well"
+    emit(args, obj, [text])
+
+
 def cmd_version(hat, args):
     v = hat.board_read(REG_VERSION)[0]
     emit(args, {"version": v}, [str(v)])
@@ -815,6 +890,15 @@ def main(argv=None):
                        "blocks; it starts with the next BLS pulse.")
     s.add_argument("factor", nargs="?")
     s.set_defaults(func=cmd_rate)
+
+    s = sub.add_parser("rclk", help="show or select the source of RCLK (clock synthesizer CLK_IN)",
+                       description="SOURCE: off, A..D (RXCKO of the channel's receiver) or wck "
+                       "(external wordclock input J94, enabled with WIEN on GPIO5). Switches WIEN "
+                       "off first and on only after the controller has disabled all RXCKO outputs. "
+                       "Uses pinctrl via sudo for WIEN.")
+    s.add_argument("source", nargs="?")
+    s.add_argument("-d", "--div", type=int, default=1, help="RXCKO divider 1, 2, 4, 8 (default 1)")
+    s.set_defaults(func=cmd_rclk)
 
     s = sub.add_parser("sync", help="show the mode 2 PLL state: word sent, comparator output, phase",
                        description="Comparator output in periods of the base rate wordclock. With "

@@ -18,6 +18,7 @@ import ti.SRC4392;
 import ftm_drv;
 import pint_drv;
 import srcbus;
+import handler;
 import svcreq;
 import phase;
 
@@ -72,6 +73,7 @@ public:
     void rxDone(SrcBus::RxBlock const &) override;
     void txPrepare(SrcBus::TxBlock &) override;
     void regPrepare(SrcBus::RegBlock &) override;
+    void regDone() override;
 
     /** Source of the transmitted signal (external loopback). */
     enum class TxSource : uint8_t {
@@ -111,9 +113,20 @@ public:
     void setChangeMask(uint8_t cs, uint8_t u);
 
     /** Write the cached register data to the SRC chip */
-    void updateSrcCtrl() {
-        bus_.requestRegWrite(in_.in.addr);
-    }
+    void updateSrcCtrl() { requestRegs(); }
+
+    /** Set the recovered clock output RXCKO, which drives RCLK (see RclkSource).
+     * Like the mode, this only acts while the controller is in control.
+     * @param on  RXCKOE: output enabled; else high impedance
+     * @param div RXCKOD: divider of the PLL2 output, 0..3 = 1, 2, 4, 8
+     */
+    void setRclk(bool on, uint8_t div);
+
+    /** True when every register write requested so far has completed. */
+    bool regsWritten() const { return regDoneGen_ == regGen_; }
+
+    /** Handler to post when a register write sequence has completed. */
+    void notifyRegDone(Handler *h) { regListener_ = h; }
 
     uint32_t changes() const { return changes_; }
 
@@ -125,6 +138,14 @@ public:
 
 private:
     void applyMode();           //!< Set the mode dependent register fields in the image
+    void requestRegs();         //!< Request writing the register image to the chip
+
+    /** RXCKO setting, as set by setRclk(). */
+    struct Rclk {
+        bool on = false;
+        uint8_t div = 0;
+        bool operator==(Rclk const &) const = default;
+    };
 
     uint8_t addr_;              //!< Current register address byte (MSB = INC bit) in I2C access
     bool expectReg_;            //!< True when expecting register address byte from I2C
@@ -135,6 +156,11 @@ private:
     bool volatile hostCtl_;     //!< Control registers are under host control (passthrough)
     uint8_t cuRead_;            //!< Service request bits for page 1 data read in the current transfer
     Mode mode_;                 //!< Channel mode as set via board control
+    Rclk rclk_;                 //!< RXCKO setting
+    uint32_t volatile regGen_;      //!< Register writes requested
+    uint32_t volatile regSentGen_;  //!< regGen_ when the last register write started
+    uint32_t volatile regDoneGen_;  //!< regGen_ of the last register write completed
+    Handler *regListener_;      //!< Posted when a register write has completed
     uint64_t volatile csEnable_;    //!< Bit per page 1 C buffer byte (0x00..0x2F) under change detection
     uint64_t volatile uEnable_;     //!< Bit per page 1 U buffer byte (0x40..0x6F) under change detection
     uint32_t changes_;          //!< Received blocks with C or U changes in the bytes under change detection

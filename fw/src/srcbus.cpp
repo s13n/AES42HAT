@@ -248,6 +248,8 @@ void SrcBus::dmaDone(unsigned) {
         break;
     case reg:
         ++stats_.reg[chip];
+        if (auto cl = clients_[chip])
+            cl->regDone();
         break;
     case none:
         break;

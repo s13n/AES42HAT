@@ -18,6 +18,7 @@ import remote;
 import phase;
 import pll;
 import wclk;
+import rclk;
 
 /** AES42HAT specific register set for the host.
  *
@@ -33,6 +34,10 @@ import wclk;
  *   (32/44.1/48 kHz), 2 = double, 3 = quad rate; WCLK runs at the single
  *   rate. Takes effect at the end of the transfer (see WordClock). Bit 7
  *   (read-only): WCLK running.
+ * - 0x03 RCLK source: bits 2..0 channel driving RCLK with its RXCKO, 0 =
+ *   none, 1..4 = A..D (5..7 act as 0); bits 5..4 RXCKOD divider. Takes
+ *   effect at the end of the transfer (see RclkSource). Bit 7 (read-only):
+ *   in effect.
  * - 0x04..0x0B Service request mask, one byte per status byte (see
  *   ServiceRequest).
  * - 0x0C Console target: channel 0..3 that receives the console data from
@@ -65,7 +70,7 @@ import wclk;
 export class BoardControl : public lpc865::I2cTarget::Callback {
 public:
     static constexpr uint8_t address = 0x74;
-    static constexpr uint8_t firmwareVersion = 0x02;
+    static constexpr uint8_t firmwareVersion = 0x03;
 
     static constexpr unsigned channels = 4;
 
@@ -73,6 +78,7 @@ public:
     enum Reg : uint8_t {
         VERSION = 0x01,
         RATE = 0x02,        //!< Transmit rate factor, bits 1..0
+        RCLK = 0x03,        //!< RCLK source channel and RXCKO divider
         SRMASK = 0x04,      //!< 8 bytes, one per service request status byte
         CONSOLE = 0x0C,     //!< Console target channel (0..3), other values: none
         PLLINT = 0x10,      //!< PLL interval in bit periods
@@ -112,7 +118,7 @@ public:
     uint8_t getTxByte() override;
     void putRxByte(uint8_t) override;
 
-    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll, WordClock &wclk);
+    BoardControl(std::span<Channel> chans, ServiceRequest &sr, PhantomMonitor &phantom, RemoteControl &remote, PhaseMeter &phase, Pll &pll, WordClock &wclk, RclkSource &rclk);
 
 private:
     uint8_t read(uint8_t reg);
@@ -132,6 +138,8 @@ private:
     static constexpr unsigned pllParSize = 12;
     uint8_t rate_;              //!< Transmit rate register
     bool rateDirty_;            //!< Rate written in this transfer
+    uint8_t rclkReg_;           //!< RCLK source register as written
+    bool rclkDirty_;            //!< RCLK source written in this transfer
     uint8_t pllInterval_;       //!< PLL interval register
     bool pllIntDirty_;          //!< PLL interval written in this transfer
     uint8_t pllPar_[channels][pllParSize];  //!< PLL parameter registers per channel
@@ -145,6 +153,7 @@ private:
     PhaseMeter &phaseMeter_;
     Pll &pll_;
     WordClock &wclk_;
+    RclkSource &rclk_;
 };
 
 //!@}

@@ -64,6 +64,7 @@ public:
         virtual void rxDone(RxBlock const &) =0;    //!< Receive sequence completed
         virtual void txPrepare(TxBlock &) =0;        //!< Update transmit data if needed
         virtual void regPrepare(RegBlock &) =0;      //!< Provide register data to write
+        virtual void regDone() {}                    //!< Register write sequence completed
     };
 
     /** Counters, for diagnostics. */

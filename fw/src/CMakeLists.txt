@@ -65,6 +65,7 @@ target_sources(aes42hat PUBLIC
         pll.cppm
         boardctl.cppm
         wclk.cppm
+        rclk.cppm
 )
 
 target_sources(aes42hat PUBLIC
@@ -80,6 +81,7 @@ target_sources(aes42hat PUBLIC
     spi_queue.cpp
     srcbus.cpp
     wclk.cpp
+    rclk.cpp
     svcreq.cpp
     console.cpp
     remote.cpp

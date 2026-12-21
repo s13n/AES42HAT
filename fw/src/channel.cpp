@@ -27,7 +27,7 @@ void Channel::deselect() {
     }
     if (pg0wb_) {
         pg0wb_ = false;
-        bus_.requestRegWrite(in_.in.addr);
+        requestRegs();
     }
 }
 
@@ -107,6 +107,25 @@ void Channel::applyMode() {
     // GPO1 = ENx, GPO2 = M3x: output low (0x00) or high (0x01)
     set(0x1B, mode_.phantom ? 0x01 : 0x00);
     set(0x1C, mode_.mode3 ? 0x01 : 0x00);
+
+    // Recovered clock output: RXCKOD (0x0E bits 2:1), RXCKOE (0x0E bit 0)
+    set(0x0E, (reg(0x0E) & ~0x07) | (rclk_.div & 0x03) << 1 | (rclk_.on ? 0x01 : 0x00));
+}
+
+void Channel::requestRegs() {
+    ++regGen_;
+    bus_.requestRegWrite(in_.in.addr);
+}
+
+void Channel::setRclk(bool on, uint8_t div) {
+    Rclk r{ .on = on, .div = uint8_t(div & 0x03) };
+    if (r == rclk_)
+        return;
+    rclk_ = r;
+    if (mode_.host)
+        return;             // under host control, the registers are the host's business
+    applyMode();
+    requestRegs();
 }
 
 void Channel::setMode(Mode const &mode) {
@@ -119,7 +138,7 @@ void Channel::setMode(Mode const &mode) {
     if (wasHost)
         src_.updateRegs(in_.init);  // back to the controller: restore its configuration
     applyMode();
-    bus_.requestRegWrite(in_.in.addr);
+    requestRegs();
 }
 
 namespace {
@@ -192,6 +211,13 @@ void Channel::regPrepare(SrcBus::RegBlock &blk) {
     auto regs = src_.regs();
     for (unsigned i = 0; i < blk.size(); ++i)
         blk[i] = uint8_t(regs[i]);
+    regSentGen_ = regGen_;
+}
+
+void Channel::regDone() {
+    regDoneGen_ = regSentGen_;
+    if (regListener_)
+        regListener_->post();
 }
 
 Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::Pint &pint, ServiceRequest &sr, PhaseMeter &phase)
@@ -204,6 +230,11 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , hostCtl_{false}
     , cuRead_{0}
     , mode_{}
+    , rclk_{}
+    , regGen_{0}
+    , regSentGen_{0}
+    , regDoneGen_{0}
+    , regListener_{nullptr}
     , csEnable_{0}
     , uEnable_{0}
     , changes_{0}

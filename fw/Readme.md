@@ -1034,6 +1034,47 @@ edge (spread 26 ns, i.e. no ambiguity of one `BCK` period). The patterns for
 factors 2 and 3 were checked at 48 kHz `BCK` (WCLK then at 24 and 12 kHz);
 whether SPI1 handles `BCK` at 12.288 MHz (quad rate) is still to be tested.
 
+### RCLK source
+
+`RCLK` is the reference input of the clock synthesizer (CLK_IN). Three kinds
+of drivers share it, of which at most one may be active:
+
+- The `RXCKO` output (pin 12) of one of the SRC4392: the clock recovered from
+  its received signal (PLL2, 128, 256 or 512 fs by the detected rate, see
+  RXCKR in register 0x13), divided by 1, 2, 4 or 8 (RXCKOD, register 0x0E bits
+  2:1). The output is enabled with RXCKOE (0x0E bit 0), else high impedance.
+  The data sheet specifies 3.5 to 27.7 MHz. Without lock, the clock stops
+  (LOL = 0).
+- The external wordclock input J94, through buffer U6, enabled by `~WIEN`
+  (active low) from the Pi's GPIO5 (HAT pin 29).
+- The Pi itself, with GPCLK2 on GPIO6 (HAT pin 31).
+
+The controller sees neither `RCLK` nor `~WIEN`; it only controls the `RXCKO`
+outputs. Board control register 0x03 selects at most one channel to drive
+`RCLK` (module `rclk`, class `RclkSource`). For the controller, the
+wordclock input and the Pi's own clock are the same case: no channel drives
+`RCLK`. Enabling either is up to the host.
+
+On a change, the controller disables `RXCKO` of all other channels first, and
+only enables it on the selected channel when those register writes have
+completed (the SPI bus reports the completion of each register write
+sequence). Bit 7 of register 0x03 then shows that the selection is in effect.
+Like the mode, the setting only acts on channels under controller control;
+the host is trusted not to enable `RXCKO` itself while in passthrough.
+
+The host therefore switches in this order:
+
+1. Disable its own drivers: `~WIEN` high, GPCLK2 off.
+2. Write register 0x03 and wait until bit 7 is set.
+3. Only for the wordclock input (or GPCLK2), with 0 selected: enable it.
+
+`aes42hat rclk` does this; it switches `~WIEN` with `pinctrl`, which keeps the
+pin state after exiting (unlike `gpioset`). Later, the device tree is to take
+over `~WIEN`. Until GPIO5 is driven, its pull-up keeps the wordclock input
+disabled.
+
+The Pi can measure the frequency of `RCLK` on GPIO6.
+
 ## I2C register maps
 
 ### Addresses 0x70 .. 0x73 (SRC4392 passthrough)
@@ -1064,6 +1105,7 @@ written in one transfer.
 | 0x00 | Reset, Initialization (not yet assigned) |
 | 0x01 | Firmware version (read-only) |
 | 0x02 | Transmit rate: bits 1..0 rate factor, 0 = WCLK off (reset value), 1 = single (32/44.1/48 kHz), 2 = double, 3 = quad rate; takes effect at the end of the transfer and restarts WCLK at the next `BLS` pulse, see "WCLK generation". Bit 7 (read-only): WCLK running |
+| 0x03 | RCLK source: bits 2..0 channel driving `RCLK` with its `RXCKO` output: 0 = none (reset value), 1..4 = channel A..D, 5..7 act as 0; bits 5..4 RXCKOD divider (1, 2, 4, 8); takes effect at the end of the transfer, see "RCLK source". Bit 7 (read-only): selection in effect |
 | 0x04..0x0B | Service request mask, one byte per service request status byte (see 0x75); reset value 0x01 in byte 0, else 0 |
 | 0x0C | Console target: channel 0..3 that receives console data from the host UART; other values: none (reset value 0xFF) |
 | 0x10 | PLL interval: bit periods (1.333 ms) between synchronization words, 24..255 (default 72 = 96 ms), common to all channels, see "Mode 2 PLL"; takes effect at the end of the transfer |
