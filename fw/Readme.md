@@ -1207,6 +1207,13 @@ when to bypass the SRC is the host's. The intended policy (Linux driver):
 - It is lost at the first window outside the range, at an invalid phase, or
   when RXLOCK goes away.
 - BYPASS only while frequency lock holds.
+- Switched at any time, also while the host's PCM stream runs (with the
+  HAT as clock provider it runs continuously anyway), and for each channel on
+  its own: the channels' receive paths are independent. A switch changes the
+  delay of that channel by the SRC's group delay; the host reports it.
+  Measured at 48 kHz (CMD 42 test signal, register 0x03 switched during a
+  recording): no muting, only the samples around the switch are disturbed,
+  and the bypassed path is 5 samples earlier than the SRC path.
 
 The measurement count (offset 0x0A) advances with every completed window, so
 the host can tell new measurements from ones already seen. It is latched with
