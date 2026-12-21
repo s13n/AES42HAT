@@ -1,3 +1,16 @@
+// AES42HAT device tree overlay for the Raspberry Pi 5 / CM5 (RP1).
+//
+// 8 channels in and out over I2S1, the RP1 I2S block that is a clock
+// consumer: the HAT supplies the bit clock (GPIO18) and the word clock
+// (GPIO19); four data lines go in each direction (SDI0..3 on GPIO20/22/24/26,
+// SDO0..3 on GPIO21/23/25/27), stereo per AES3 channel A..D.
+//
+// The SRC4392 transceivers and the clock synthesizer are configured by the
+// HAT's control processor (I2C 0x70..0x77) and by the host tools in test/,
+// not by kernel drivers, so the card uses stand-in codecs without controls.
+// The sample rate is whatever the HAT runs at; nothing here constrains or sets
+// it yet.
+
 /dts-v1/;
 /plugin/;
 
@@ -5,187 +18,79 @@
     compatible = "brcm,bcm2712";
 
     fragment@0 {
-        target = <&rp1_i2s1>;
+        target = <&gpio>;
         __overlay__ {
-            status = "okay";
-            pinctrl-names = "default";
-            pinctrl-0 = <&rp1_i2s1_8ch>;
-            #sound-dai-cells = <0>;            
-            #address-cells = <1>;
-            #size-cells = <0>;
-
-            i2s1_port0: port@0 {
-                reg = <0>;
-                i2s1_ep0: endpoint {
-                    remote-endpoint = <&src0_ep>;
-                    dai-format = "i2s";
-                    dai-tdm-slot-num = <2>;
-                    dai-tdm-slot-width = <32>;
-                };
-            };
-
-            i2s1_port1: port@1 {
-                reg = <1>;
-                i2s1_ep1: endpoint {
-                    remote-endpoint = <&src1_ep>;
-                    dai-format = "i2s";
-                    dai-tdm-slot-num = <2>;
-                    dai-tdm-slot-width = <32>;
-                };
-            };
-
-            i2s1_port2: port@2 {
-                reg = <2>;
-                i2s1_ep2: endpoint {
-                    remote-endpoint = <&src2_ep>;
-                    dai-format = "i2s";
-                    dai-tdm-slot-num = <2>;
-                    dai-tdm-slot-width = <32>;
-                };
-            };
-
-            i2s1_port3: port@3 {
-                reg = <3>;
-                i2s1_ep3: endpoint {
-                    remote-endpoint = <&src3_ep>;
-                    dai-format = "i2s";
-                    dai-tdm-slot-num = <2>;
-                    dai-tdm-slot-width = <32>;
-                };
+            aes42hat_i2s1_pins: aes42hat_i2s1_pins {
+                function = "i2s1";
+                // SCLK, WS, SDI0, SDO0, SDI1, SDO1, SDI2, SDO2, SDI3, SDO3
+                pins = "gpio18", "gpio19", "gpio20", "gpio21", "gpio22",
+                       "gpio23", "gpio24", "gpio25", "gpio26", "gpio27";
+                bias-disable;
             };
         };
     };
 
     fragment@1 {
-        target = <&i2c1>;
+        target = <&i2s_clk_consumer>;
         __overlay__ {
-            #address-cells = <1>;
-            #size-cells = <0>;
-
-            cs2000: cs2000@4f {
-                #clock-cells = <1>;
-                compatible = "cirrus,cs2000";
-                status = "okay";
-                reg = <0x4f>;
-                clocks = <&oscillator>; // if CS2000 is driven by a crystal
-                clock-output-names = "cs2000-mclk";
-            };
-
-            src0: src4392@70 {
-                #address-cells = <1>;
-                #size-cells = <0>;
-                #sound-dai-cells = <0>;
-                compatible = "ti,src4392";
-                status = "okay";
-                reg = <0x70>;
-                clocks = <&cs2000 0>;
-                clock-names = "mclk";
-
-                src0_port: port@0 {
-                    reg = <0>;
-                    src0_ep: endpoint {
-                        remote-endpoint = <&i2s1_ep0>;
-                        dai-name = "src4xxx-portA";
-                        dai-format = "i2s";
-                        dai-tdm-slot-num = <2>;
-                        dai-tdm-slot-width = <32>;
-                        bitclock-master;
-                        frame-master;
-                    };
-                };
-            };
-
-            src1: src4392@71 {
-                #address-cells = <1>;
-                #size-cells = <0>;
-                #sound-dai-cells = <0>;
-                compatible = "ti,src4392";
-                status = "okay";
-                reg = <0x71>;
-                clocks = <&cs2000 0>;
-                clock-names = "mclk";
-
-                src1_port: port@0 {
-                    reg = <0>;
-                    src1_ep: endpoint {
-                        remote-endpoint = <&i2s1_ep1>;
-                        dai-name = "src4xxx-portA";
-                        dai-format = "i2s";
-                        dai-tdm-slot-num = <2>;
-                        dai-tdm-slot-width = <32>;
-                    };
-                };
-            };
-
-            src2: src4392@72 {
-                #address-cells = <1>;
-                #size-cells = <0>;
-                #sound-dai-cells = <0>;
-                compatible = "ti,src4392";
-                status = "okay";
-                reg = <0x72>;
-                clocks = <&cs2000 0>;
-                clock-names = "mclk";
-
-                src2_port: port@0 {
-                    reg = <0>;
-                    src2_ep: endpoint {
-                        remote-endpoint = <&i2s1_ep2>;
-                        dai-name = "src4xxx-portA";
-                        dai-format = "i2s";
-                        dai-tdm-slot-num = <2>;
-                        dai-tdm-slot-width = <32>;
-                    };
-                };
-            };
-
-            src3: src4392@73 {
-                #address-cells = <1>;
-                #size-cells = <0>;
-                #sound-dai-cells = <0>;
-                compatible = "ti,src4392";
-                status = "okay";
-                reg = <0x73>;
-                clocks = <&cs2000 0>;
-                clock-names = "mclk";
-
-                src3_port: port@0 {
-                    reg = <0>;
-                    src3_ep: endpoint {
-                        remote-endpoint = <&i2s1_ep3>;
-                        dai-name = "src4xxx-portA";
-                        dai-format = "i2s";
-                        dai-tdm-slot-num = <2>;
-                        dai-tdm-slot-width = <32>;
-                    };
-                };
-            };
+            pinctrl-names = "default";
+            pinctrl-0 = <&aes42hat_i2s1_pins>;
+            status = "okay";
         };
     };
 
     fragment@2 {
         target-path = "/";
         __overlay__ {
-            rp1_i2s1_8ch: rp1_i2s1_8ch {
-                function = "i2s1";
-                // I2S1_SCLK, I2S1_WS, I2S1_SDI[0], I2S1_SDI[1], I2S1_SDI[2], I2S1_SDI[3], I2S1_SDO[0], I2S1_SDO[1], I2S1_SDO[2], I2S1_SDO[3]
-                pins = "gpio18", "gpio19", "gpio20", "gpio22", "gpio24", "gpio26", "gpio21", "gpio23", "gpio25",  "gpio27";
-                bias-disable;
-            };
-
-            oscillator: oscillator {
-                compatible = "fixed-clock";
+            // Stand-in codecs without any control: the kernel at hand has no
+            // device tree match for snd-soc-dummy. S/PDIF transmitter for
+            // playback, receiver for capture (1..384 channels, 8..192 kHz).
+            aes42hat_tx: aes42hat-tx {
+                #sound-dai-cells = <0>;
+                compatible = "linux,spdif-dit";
                 status = "okay";
-                #clock-cells = <0>;
-                clock-frequency = <10000000>; // 10 MHz
-                clock-output-names = "cs2000-ref";
             };
 
-            sound {
-                compatible = "audio-graph-card";
-                label = "Pi5 Audio Graph";
-                dais = <&i2s1_port0 &i2s1_port1 &i2s1_port2 &i2s1_port3
-                        &src0_port &src1_port &src2_port &src3_port>;
+            aes42hat_rx: aes42hat-rx {
+                #sound-dai-cells = <0>;
+                compatible = "linux,spdif-dir";
+                status = "okay";
+            };
+
+            aes42hat_sound: aes42hat-sound {
+                compatible = "simple-audio-card";
+                simple-audio-card,name = "AES42HAT";
+                #address-cells = <1>;
+                #size-cells = <0>;
+                status = "okay";
+
+                // Device 0: playback. The HAT is bit clock and frame master.
+                simple-audio-card,dai-link@0 {
+                    reg = <0>;
+                    format = "i2s";
+                    bitclock-master = <&aes42hat_tx_dai>;
+                    frame-master = <&aes42hat_tx_dai>;
+                    cpu {
+                        sound-dai = <&i2s_clk_consumer>;
+                    };
+                    aes42hat_tx_dai: codec {
+                        sound-dai = <&aes42hat_tx>;
+                    };
+                };
+
+                // Device 1: capture.
+                simple-audio-card,dai-link@1 {
+                    reg = <1>;
+                    format = "i2s";
+                    bitclock-master = <&aes42hat_rx_dai>;
+                    frame-master = <&aes42hat_rx_dai>;
+                    cpu {
+                        sound-dai = <&i2s_clk_consumer>;
+                    };
+                    aes42hat_rx_dai: codec {
+                        sound-dai = <&aes42hat_rx>;
+                    };
+                };
             };
         };
     };
