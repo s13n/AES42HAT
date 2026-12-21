@@ -108,8 +108,11 @@ void Channel::applyMode() {
     set(0x1B, mode_.phantom ? 0x01 : 0x00);
     set(0x1C, mode_.mode3 ? 0x01 : 0x00);
 
-    // Recovered clock output: RXCKOD (0x0E bits 2:1), RXCKOE (0x0E bit 0)
-    set(0x0E, (reg(0x0E) & ~0x07) | (rclk_.div & 0x03) << 1 | (rclk_.on ? 0x01 : 0x00));
+    // Recovered clock output: RXCKOD (0x0E bits 2:1), RXCKOE (0x0E bit 0).
+    // While it drives RCLK, PLL2 free runs on loss of lock (LOL, bit 4):
+    // the DIR takes MCLK as reference, which wavers while the clock
+    // synthesizer locks to RCLK; a stopping RXCKO would deadlock that.
+    set(0x0E, (reg(0x0E) & ~0x17) | (rclk_.div & 0x03) << 1 | (rclk_.on ? 0x11 : 0x00));
 }
 
 void Channel::requestRegs() {

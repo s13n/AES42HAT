@@ -116,6 +116,7 @@ public:
     void updateSrcCtrl() { requestRegs(); }
 
     /** Set the recovered clock output RXCKO, which drives RCLK (see RclkSource).
+     * With the output enabled, PLL2 also free runs on loss of lock (LOL).
      * Like the mode, this only acts while the controller is in control.
      * @param on  RXCKOE: output enabled; else high impedance
      * @param div RXCKOD: divider of the PLL2 output, 0..3 = 1, 2, 4, 8

@@ -1044,7 +1044,12 @@ of drivers share it, of which at most one may be active:
   RXCKR in register 0x13), divided by 1, 2, 4 or 8 (RXCKOD, register 0x0E bits
   2:1). The output is enabled with RXCKOE (0x0E bit 0), else high impedance.
   The data sheet specifies 3.5 to 27.7 MHz. Without lock, the clock stops
-  (LOL = 0).
+  (LOL = 0, register 0x0E bit 4), unless LOL is set: then PLL2 free runs.
+  The controller sets LOL together with RXCKOE. Otherwise locking the clock
+  synthesizer to `RXCKO` deadlocks: the DIR takes MCLK as reference, MCLK
+  wavers while the synthesizer acquires lock, the DIR loses lock, `RXCKO`
+  stops and the synthesizer loses its input (observed with the CMD 42; with
+  LOL set, it locks).
 - The external wordclock input J94, through buffer U6, enabled by `~WIEN`
   (active low) from the Pi's GPIO5 (HAT pin 29).
 - The Pi itself, with GPCLK2 on GPIO6 (HAT pin 31).
