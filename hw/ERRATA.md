@@ -55,3 +55,37 @@ D93 left fitted. Results:
 - Check whether D93 is needed or can be dimensioned for a higher clamp level.
 - Specify the crystal's load capacitance (the Y1 type is not documented) and
   the required reference level.
+
+### E2: Channels B and D lose a bit at quad rate (192 kHz) on the Raspberry Pi
+
+**Circuit:** The I2S data from Port A of the SRC4392 for channels B and D
+doesn't reach the Pi directly:
+
+- SDI1 (GPIO22, net IN1): U20 SDOUTA → R25 1k5 → IN1, also to U20 pin 7 (RX4+).
+- SDI3 (GPIO26, net IN3): U40 SDOUTA → R45 1k5 → IN3, also to U10 pin 7 (RX4+).
+
+Channels A and C (SDI0, SDI2) come straight from SDOUTA of U10 and U30. The
+resistors and the RX4+ connections are there for the BeagleY-AI, whose I2S
+pins are assigned differently: there the host drives these header pins, and
+SDOUTA can't be switched to high impedance (only forced low by AMUTE), so the
+resistor limits the current of the two drivers against each other.
+
+**Problem:** At quad rate the bit clock is 12.288 MHz (40 ns half period).
+1.5 kΩ into the capacitance of the Pi pin, the trace and RX4+ delays the data
+edge so much that, together with the SRC4392's output delay (up to 10 ns),
+the Pi samples the bit too late. Measured 2026-12-21 with INTLOOP on all
+channels (firmware 5, MCLK 24.576 MHz):
+
+- 48 and 96 kHz: all 8 channels bit-exact.
+- 192 kHz: A and C bit-exact; B and D arrive shifted right by one bit.
+
+The direction (SRC → Pi) and the cause follow from the circuit; neither a
+scope measurement of the edges nor a rework has confirmed them yet.
+
+**Fix for boards used with the Raspberry Pi only (not yet verified):**
+replace R25 and R45 with 0 Ω. On the Pi these header pins are inputs, so
+SDOUTA doesn't drive against anything. This gives up the BeagleY-AI
+compatibility of the board. A board for the BeagleY-AI keeps 1k5 and is
+presumably limited to double rate on channels B and D as well (not tested).
+
+How to resolve this in the next revision is still open.
