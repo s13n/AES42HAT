@@ -64,12 +64,41 @@ double, quad speed); capture and playback always run at the same rate.
 | `AES x Signal` | blocks are received (read only) |
 | `AES x Deviation` | received rate against the transmitted one, 0.01 ppm; -32768: no signal (read only) |
 | `AES x Phantom Voltage` | 0.1 V; reading it clears the channel's phantom fault service request |
-| `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D |
+| `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D, see "Transmitted channel status" |
 | `AES x Capture Path` | `SRC` (default): the input always through the SRC4392's sample rate converter; `Auto`: directly from the receiver while the input is synchronous (firmware 6) |
 | `AES x Frequency Lock` | the input is synchronous to the local clock (read only, change notification) |
 | `AES x SRC Bypass` | the SRC is bypassed (read only, change notification) |
 
 `alsactl store` keeps the settings, and they are restored at boot.
+
+## Transmitted channel status
+
+The controller leaves the transmitted channel status at zero (consumer
+format, nothing indicated); the driver sets it, so the signal shows whether
+the driver is in control:
+
+- At probe: AES3 professional format, linear PCM, no emphasis, two-channel
+  mode, 24 bits; everything else not indicated.
+- The driver keeps the sampling frequency up to date with the rate in effect
+  (`hw_params`, clock source): 32, 44.1, 48 kHz in byte 0, 88.2, 96, 176.4,
+  192 kHz in byte 4 (64 and 128 kHz: not indicated), and the word length
+  (byte 2) with the sample width of the playback stream: 16 bits as 16 of
+  20, 20 bits as 20 of 20, 24 and 32 bits as 24 of 24. In consumer format
+  (byte 0 bit 0 clear) it keeps the sampling frequency in byte 3 instead.
+- `IEC958 Playback Default` sets the other fields (e.g. `iecset -c
+  AES42HAT -n 1 ...`); a sampling frequency or word length written there is
+  replaced by the driver's.
+- The controller enters the CRCC (byte 23) in professional format
+  (firmware 7).
+- At unbind (module unload, `aes42hat flash`) the driver sets it back to
+  zero.
+
+`alsactl restore` at card registration also restores the channel status
+saved with `alsactl store`, so a state saved under an older driver (all
+zero) replaces the professional format. Set it again and store it once, e.g.
+with `alsactl -f FILE store AES42HAT`, the `IEC958 Playback Default` values
+changed to start with `05082c00` (professional, no emphasis, two-channel
+mode, 24 bits), `alsactl -f FILE restore AES42HAT`, `sudo alsactl store`.
 
 ## SRC bypass
 
@@ -167,3 +196,10 @@ belongs in the plugin.
   (the CMD 42 only runs at 48 kHz).
 - When the card registers again (module reload), `alsactl restore` sets
   the controls to the saved state, including phantom power.
+- After `modprobe -r` and `modprobe` the card didn't come back by itself
+  (2026-12-22, `asoc-simple-card` stayed bound without a card); unbinding
+  and binding `aes42hat-sound` at `/sys/bus/platform/drivers/asoc-simple-card`
+  brought it back. Unbinding and binding the codec alone (as `aes42hat
+  flash` does) doesn't have this problem.
+- The word length in the transmitted channel status for 16-bit playback is
+  untested (PipeWire opens the device with 32 bits).

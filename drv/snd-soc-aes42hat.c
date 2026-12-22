@@ -39,6 +39,17 @@
  * service request). "IEC958 Capture Default" and "IEC958 Playback Default"
  * with index 0..3 are the received and transmitted channel status.
  *
+ * Transmitted channel status: the driver sets it at probe to AES3
+ * professional format (no emphasis, two-channel mode, 24 bits) and keeps
+ * the sampling frequency (byte 0 bits 6..7 or byte 4 bits 3..7) up to date
+ * with the rate in effect, and the word length (byte 2 bits 0..5) with the
+ * sample width of the playback stream; in consumer format (byte 0 bit 0
+ * clear) it keeps byte 3 bits 0..3 and 7 instead. "IEC958 Playback Default"
+ * sets the other fields. The controller enters the CRCC (byte 23) from
+ * firmware 7 on. At unbind the driver sets it back to zero, as the
+ * controller leaves it, so the transmitted signal shows whether the driver
+ * is in control.
+ *
  * Receive path (firmware 6 or later): "AES x Capture Path" chooses SRC (the
  * SRC4392's sample rate converter always) or Auto (the receiver output
  * directly while the input is synchronous). "AES x Frequency Lock" and
@@ -195,7 +206,13 @@ struct aes42hat {
 	bool meas_seen;
 	struct snd_card *card;
 	struct delayed_work rx_work;	/* SRC bypass policy, while the component is probed */
+	u8 tx_cs[AES42HAT_CHANNELS][24];	/* transmitted channel status, ALSA bit order */
+	u8 tx_sent[AES42HAT_CHANNELS][24];	/* as last written to the controller */
+	bool tx_valid[AES42HAT_CHANNELS];	/* tx_sent is valid */
+	unsigned int tx_width;		/* sample width of the playback stream, 0 unknown */
 };
+
+static void aes42hat_cs_sync(struct aes42hat *hat);
 
 static unsigned int rate_mult(unsigned int rate)
 {
@@ -474,6 +491,7 @@ static int aes42hat_set_internal(struct aes42hat *hat, unsigned int rate)
 	hat->mclk = mclk;
 	hat->factor = factor;
 	dev_dbg(dev, "internal %u Hz: MCLK %u Hz, rate factor %u\n", rate, mclk, factor);
+	aes42hat_cs_sync(hat);
 	return 0;
 }
 
@@ -544,6 +562,7 @@ static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src
 	hat->ext_rate = nominal;
 	dev_info(dev, "%s: %lld Hz received, nominal %u Hz, MCLK = %llu/%llu x RCLK (%lld Hz)\n",
 		 aes42hat_source_texts[src], fs, nominal, num, den, rclk);
+	aes42hat_cs_sync(hat);
 	return 0;
 }
 
@@ -605,6 +624,7 @@ static int aes42hat_set_ptp(struct aes42hat *hat, unsigned int rate)
 	hat->factor = factor;
 	dev_info(dev, "PTP: %u Hz, host clock %lu Hz on RCLK, MCLK = %u x RCLK\n",
 		 rate, clk_get_rate(hat->gpclk), rate_mult(rate));
+	aes42hat_cs_sync(hat);
 	return 0;
 }
 
@@ -873,6 +893,107 @@ static int src_cs_write(struct aes42hat *hat, int ch, const u8 *status)
 	return ret == 1 ? 0 : -EIO;
 }
 
+/* AES3-2 byte 4 bits 3..6: sampling frequency (byte 4 of ALSA's status) */
+#define AES4_PRO_FS		(15 << 3)
+#define AES4_PRO_FS_96000	(2 << 3)
+#define AES4_PRO_FS_192000	(3 << 3)
+#define AES4_PRO_FS_88200	(10 << 3)
+#define AES4_PRO_FS_176400	(11 << 3)
+#define AES4_PRO_FS_SCALING	(1 << 7)	/* 1/1.001 */
+
+/* Professional baseline: no emphasis, two-channel mode, 24 bits. */
+static void cs_baseline(u8 *cs)
+{
+	memset(cs, 0, 24);
+	cs[0] = IEC958_AES0_PROFESSIONAL | IEC958_AES0_PRO_EMPHASIS_NONE;
+	cs[1] = IEC958_AES1_PRO_MODE_TWO;
+	cs[2] = IEC958_AES2_PRO_SBITS_24 | IEC958_AES2_PRO_WORDLEN_24_20;
+}
+
+/*
+ * Enter the fields the driver keeps: the sampling frequency, and in
+ * professional format the word length (width 0: left as it is). Rates
+ * without a code (64, 128 kHz professional) are "not indicated".
+ */
+static void cs_fill(u8 *cs, unsigned int rate, unsigned int width)
+{
+	u8 fs0 = IEC958_AES0_PRO_FS_NOTID, fs4 = 0, con;
+
+	if (!(cs[0] & IEC958_AES0_PROFESSIONAL)) {
+		switch (rate) {
+		case 32000: con = IEC958_AES3_CON_FS_32000; break;
+		case 44100: con = IEC958_AES3_CON_FS_44100; break;
+		case 48000: con = IEC958_AES3_CON_FS_48000; break;
+		case 88200: con = IEC958_AES3_CON_FS_88200; break;
+		case 96000: con = IEC958_AES3_CON_FS_96000; break;
+		case 128000: con = IEC958_AES3_CON_FS_128000; break;
+		case 176400: con = IEC958_AES3_CON_FS_176400; break;
+		case 192000: con = IEC958_AES3_CON_FS_192000; break;
+		default: con = IEC958_AES3_CON_FS_NOTID; break;
+		}
+		cs[3] = (cs[3] & ~IEC958_AES3_CON_FS) | con;
+		return;
+	}
+	switch (rate) {
+	case 32000: fs0 = IEC958_AES0_PRO_FS_32000; break;
+	case 44100: fs0 = IEC958_AES0_PRO_FS_44100; break;
+	case 48000: fs0 = IEC958_AES0_PRO_FS_48000; break;
+	case 88200: fs4 = AES4_PRO_FS_88200; break;
+	case 96000: fs4 = AES4_PRO_FS_96000; break;
+	case 176400: fs4 = AES4_PRO_FS_176400; break;
+	case 192000: fs4 = AES4_PRO_FS_192000; break;
+	}
+	cs[0] = (cs[0] & ~IEC958_AES0_PRO_FS) | fs0;
+	cs[4] = (cs[4] & ~(AES4_PRO_FS | AES4_PRO_FS_SCALING)) | fs4;
+	if (!width)
+		return;
+	cs[2] &= ~(IEC958_AES2_PRO_SBITS | IEC958_AES2_PRO_WORDLEN);
+	if (width <= 16)
+		cs[2] |= IEC958_AES2_PRO_SBITS_20 | IEC958_AES2_PRO_WORDLEN_20_16;
+	else if (width <= 20)
+		cs[2] |= IEC958_AES2_PRO_SBITS_20 | IEC958_AES2_PRO_WORDLEN_24_20;
+	else
+		cs[2] |= IEC958_AES2_PRO_SBITS_24 | IEC958_AES2_PRO_WORDLEN_24_20;
+}
+
+/*
+ * Bring the transmitted channel status of all channels up to date with the
+ * rate and width in effect, writing only what changed. Called with
+ * hat->lock held (or before the component exists).
+ */
+static void aes42hat_cs_sync(struct aes42hat *hat)
+{
+	int ch, ret;
+
+	for (ch = 0; ch < AES42HAT_CHANNELS; ch++) {
+		u8 *cs = hat->tx_cs[ch];
+
+		cs_fill(cs, hat->rate, hat->tx_width);
+		if (hat->tx_valid[ch] && !memcmp(cs, hat->tx_sent[ch], 24))
+			continue;
+		ret = src_cs_write(hat, ch, cs);
+		if (ret) {
+			dev_warn(&hat->ctl->dev, "channel %c: channel status not written: %d\n",
+				 'A' + ch, ret);
+			hat->tx_valid[ch] = false;
+			continue;
+		}
+		memcpy(hat->tx_sent[ch], cs, 24);
+		hat->tx_valid[ch] = true;
+	}
+}
+
+/* At unbind: zero, as the controller leaves it without a driver. */
+static void aes42hat_cs_clear_action(void *data)
+{
+	struct aes42hat *hat = data;
+	u8 zero[24] = { 0 };
+	int ch;
+
+	for (ch = 0; ch < AES42HAT_CHANNELS; ch++)
+		src_cs_write(hat, ch, zero);
+}
+
 static int aes42hat_iec958_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
 {
 	uinfo->type = SNDRV_CTL_ELEM_TYPE_IEC958;
@@ -892,22 +1013,27 @@ static int aes42hat_iec958_get(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	return ret;
 }
 
+/*
+ * Playback: the driver's fields (sampling frequency, word length) stay as
+ * the driver keeps them, the rest is taken over. Byte 23 is the
+ * controller's (CRCC) and doesn't count as a change.
+ */
 static int aes42hat_iec958_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
 	struct aes42hat *hat = kctl_hat(kcontrol);
 	int ch = PV_CH(kcontrol->private_value);
-	u8 old[24];
-	int ret;
+	u8 cs[24];
+	int changed;
 
+	memcpy(cs, uc->value.iec958.status, sizeof(cs));
 	mutex_lock(&hat->lock);
-	ret = src_cs_read(hat, ch, 2, old);
-	if (!ret && memcmp(old, uc->value.iec958.status, sizeof(old))) {
-		ret = src_cs_write(hat, ch, uc->value.iec958.status);
-		if (!ret)
-			ret = 1;
-	}
+	cs_fill(cs, hat->rate, hat->tx_width);
+	cs[23] = hat->tx_cs[ch][23];
+	changed = memcmp(cs, hat->tx_cs[ch], sizeof(cs)) != 0;
+	memcpy(hat->tx_cs[ch], cs, sizeof(cs));
+	aes42hat_cs_sync(hat);
 	mutex_unlock(&hat->lock);
-	return ret;
+	return hat->tx_valid[ch] ? changed : -EIO;
 }
 
 #define RO_VOLATILE	(SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE)
@@ -1234,6 +1360,10 @@ static int aes42hat_hw_params(struct snd_pcm_substream *substream,
 		ret = aes42hat_set_ptp(hat, rate);
 	else
 		ret = aes42hat_set_internal(hat, rate);
+	if (!ret && substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		hat->tx_width = params_width(params);
+		aes42hat_cs_sync(hat);
+	}
 	mutex_unlock(&hat->lock);
 	return ret;
 }
@@ -1363,6 +1493,14 @@ static int aes42hat_probe(struct i2c_client *client)
 	ret = i2c_smbus_read_byte_data(hat->cs2000, 0x01);	/* device ID and revision */
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "clock synthesizer not responding\n");
+
+	/* Transmitted channel status: professional baseline, written with the
+	 * initial clock setup; zero again at unbind */
+	for (i = 0; i < AES42HAT_CHANNELS; i++)
+		cs_baseline(hat->tx_cs[i]);
+	ret = devm_add_action_or_reset(dev, aes42hat_cs_clear_action, hat);
+	if (ret)
+		return ret;
 
 	/* Start from the internal clock at 48 kHz, no receiver on RCLK */
 	ret = ctl_select_rclk(hat, -1, false);
