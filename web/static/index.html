@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AES42HAT</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>AES42HAT</h1>
+  <span id="cardname" class="muted"></span>
+  <span class="spacer"></span>
+  <span id="readonly" class="badge" hidden>read-only</span>
+  <span id="conn" class="conn"><span class="lamp"></span><span class="text">connecting</span></span>
+</header>
+
+<main>
+  <section id="clock" class="panel">
+    <h2>Clock</h2>
+    <div class="clockgrid">
+      <label class="field"><span>Source</span><select data-ctl="Clock Source"></select></label>
+      <div class="field"><span>Sample rate</span><output data-ctl="Sample Rate" data-fmt="enum"></output></div>
+      <div class="field"><span>External rate</span><output data-ctl="External Rate" data-fmt="enum"></output></div>
+      <div class="field"><span>Synthesizer</span><output data-ctl="Clock Locked" data-fmt="locked"></output></div>
+    </div>
+  </section>
+
+  <section id="channels"></section>
+
+  <section class="panel">
+    <details id="allcontrols">
+      <summary><h2>All controls</h2> <span class="muted">raw ALSA view</span></summary>
+      <table>
+        <thead><tr><th>numid</th><th>Name</th><th>Index</th><th>Type</th><th>Access</th><th>Value</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </details>
+  </section>
+</main>
+
+<div id="toast" hidden></div>
+
+<template id="channel-tpl">
+  <article class="panel channel">
+    <h2>Channel <span class="letter"></span></h2>
+
+    <h3>Input</h3>
+    <dl>
+      <dt>Signal</dt><dd><output data-ctl="AES $ Signal" data-fmt="signal"></output></dd>
+      <dt>Deviation</dt><dd><output data-ctl="AES $ Deviation" data-fmt="ppm"></output></dd>
+      <dt>Frequency lock</dt><dd><output data-ctl="AES $ Frequency Lock" data-fmt="lamp"></output></dd>
+      <dt>SRC bypassed</dt><dd><output data-ctl="AES $ SRC Bypass" data-fmt="lamp"></output></dd>
+      <dt>Capture path</dt><dd><select data-ctl="AES $ Capture Path"></select></dd>
+    </dl>
+
+    <h3>Microphone (AES42)</h3>
+    <dl>
+      <dt>Phantom power</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Phantom Power Switch"><span></span></label></dd>
+      <dt>Phantom voltage</dt><dd><output data-ctl="AES $ Phantom Voltage" data-fmt="volt"></output></dd>
+      <dt>Remote control</dt><dd><select data-ctl="AES $ Remote Mode"></select></dd>
+      <dt>Mic sync (mode 2)</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Mic Sync Switch"><span></span></label></dd>
+    </dl>
+
+    <h3>Channel status</h3>
+    <div class="cs">
+      <div class="csblock">
+        <h4>Received</h4>
+        <dl class="csdl" data-cs="IEC958 Capture Default"></dl>
+      </div>
+      <div class="csblock">
+        <h4>Transmitted</h4>
+        <dl class="csdl" data-cs="IEC958 Playback Default"></dl>
+        <details class="csedit">
+          <summary>Edit</summary>
+          <form>
+            <label><span>Format</span><select name="pro"><option value="1">professional (AES3)</option><option value="0">consumer (IEC 60958-3)</option></select></label>
+            <label><span>Emphasis</span><select name="emphasis"></select></label>
+            <label><span>Channel mode</span><select name="chmode"></select></label>
+            <label><span>User bits</span><select name="userbits"></select></label>
+            <label><span>Alignment</span><select name="align"></select></label>
+            <label><span>Origin</span><input name="origin" maxlength="4" spellcheck="false"></label>
+            <label><span>Destination</span><input name="dest" maxlength="4" spellcheck="false"></label>
+            <p class="muted small">Sampling frequency and word length are set by the driver, the CRCC by the controller.</p>
+            <div class="buttons">
+              <button type="button" name="prodefault">Professional default</button>
+              <button type="submit">Apply</button>
+            </div>
+          </form>
+        </details>
+      </div>
+    </div>
+  </article>
+</template>
+
+<script src="aes3.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

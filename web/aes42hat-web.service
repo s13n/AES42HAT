@@ -1,0 +1,13 @@
+[Unit]
+Description=AES42HAT web interface (ALSA controls over HTTP)
+After=sound.target network.target
+
+[Service]
+ExecStart=/usr/local/lib/aes42hat-web/aes42hat-web --card AES42HAT --port 8042
+DynamicUser=yes
+SupplementaryGroups=audio
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""Web interface for the AES42HAT: serves the ALSA controls of the card as raw
+data, and the browser application (static/) that presents them.
+
+The Pi side only knows ALSA's view: every control element of the card with
+its type, range, enum texts and access flags, its values, writes, and the
+change notifications. Units, decoding of the channel status and the layout
+are the browser's business. Uses only the Python standard library; ALSA
+through ctypes on libasound.
+
+HTTP API (JSON):
+  GET  /api/controls            card and all control elements, with values
+  GET  /api/values[?numid=1,2]  values of all or the given elements
+  PUT  /api/controls/NUMID      {"value": [...]} writes, returns the new value
+  GET  /api/events              server-sent events: "value" {numid, value},
+                                "reload" (elements changed), "card" {present}
+Values: BOOLEAN list of true/false, INTEGER/INTEGER64 list of numbers,
+ENUMERATED list of item numbers, BYTES hex string, IEC958 hex string of the
+24 channel status bytes (ALSA bit order: bit 0 first transmitted).
+"""
+
+import argparse
+import ctypes
+import ctypes.util
+import errno
+import json
+import mimetypes
+import os
+import queue
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+STATIC = os.path.join(os.path.dirname(os.path.realpath(__file__)), "static")
+
+# --------------------------------------------------------------------------
+# libasound control interface
+
+_lib = ctypes.CDLL(ctypes.util.find_library("asound") or "libasound.so.2", use_errno=True)
+P = ctypes.c_void_p
+
+
+def _fn(name, res, *args):
+    f = getattr(_lib, name)
+    f.restype = res
+    f.argtypes = list(args)
+    return f
+
+
+snd_ctl_open = _fn("snd_ctl_open", ctypes.c_int, ctypes.POINTER(P), ctypes.c_char_p, ctypes.c_int)
+snd_ctl_close = _fn("snd_ctl_close", ctypes.c_int, P)
+snd_ctl_card_info_malloc = _fn("snd_ctl_card_info_malloc", ctypes.c_int, ctypes.POINTER(P))
+snd_ctl_card_info = _fn("snd_ctl_card_info", ctypes.c_int, P, P)
+snd_ctl_card_info_get_id = _fn("snd_ctl_card_info_get_id", ctypes.c_char_p, P)
+snd_ctl_card_info_get_name = _fn("snd_ctl_card_info_get_name", ctypes.c_char_p, P)
+snd_ctl_card_info_get_longname = _fn("snd_ctl_card_info_get_longname", ctypes.c_char_p, P)
+snd_ctl_card_info_get_driver = _fn("snd_ctl_card_info_get_driver", ctypes.c_char_p, P)
+snd_ctl_elem_list_malloc = _fn("snd_ctl_elem_list_malloc", ctypes.c_int, ctypes.POINTER(P))
+snd_ctl_elem_list_free = _fn("snd_ctl_elem_list_free", None, P)
+snd_ctl_elem_list = _fn("snd_ctl_elem_list", ctypes.c_int, P, P)
+snd_ctl_elem_list_get_count = _fn("snd_ctl_elem_list_get_count", ctypes.c_uint, P)
+snd_ctl_elem_list_alloc_space = _fn("snd_ctl_elem_list_alloc_space", ctypes.c_int, P, ctypes.c_uint)
+snd_ctl_elem_list_free_space = _fn("snd_ctl_elem_list_free_space", None, P)
+snd_ctl_elem_list_get_used = _fn("snd_ctl_elem_list_get_used", ctypes.c_uint, P)
+snd_ctl_elem_list_get_numid = _fn("snd_ctl_elem_list_get_numid", ctypes.c_uint, P, ctypes.c_uint)
+snd_ctl_elem_info_malloc = _fn("snd_ctl_elem_info_malloc", ctypes.c_int, ctypes.POINTER(P))
+snd_ctl_elem_info_free = _fn("snd_ctl_elem_info_free", None, P)
+snd_ctl_elem_info_set_numid = _fn("snd_ctl_elem_info_set_numid", None, P, ctypes.c_uint)
+snd_ctl_elem_info = _fn("snd_ctl_elem_info", ctypes.c_int, P, P)
+snd_ctl_elem_info_get_type = _fn("snd_ctl_elem_info_get_type", ctypes.c_int, P)
+snd_ctl_elem_info_get_interface = _fn("snd_ctl_elem_info_get_interface", ctypes.c_int, P)
+snd_ctl_elem_info_get_name = _fn("snd_ctl_elem_info_get_name", ctypes.c_char_p, P)
+snd_ctl_elem_info_get_index = _fn("snd_ctl_elem_info_get_index", ctypes.c_uint, P)
+snd_ctl_elem_info_get_count = _fn("snd_ctl_elem_info_get_count", ctypes.c_uint, P)
+snd_ctl_elem_info_get_min = _fn("snd_ctl_elem_info_get_min", ctypes.c_long, P)
+snd_ctl_elem_info_get_max = _fn("snd_ctl_elem_info_get_max", ctypes.c_long, P)
+snd_ctl_elem_info_get_step = _fn("snd_ctl_elem_info_get_step", ctypes.c_long, P)
+snd_ctl_elem_info_get_min64 = _fn("snd_ctl_elem_info_get_min64", ctypes.c_longlong, P)
+snd_ctl_elem_info_get_max64 = _fn("snd_ctl_elem_info_get_max64", ctypes.c_longlong, P)
+snd_ctl_elem_info_get_step64 = _fn("snd_ctl_elem_info_get_step64", ctypes.c_longlong, P)
+snd_ctl_elem_info_get_items = _fn("snd_ctl_elem_info_get_items", ctypes.c_uint, P)
+snd_ctl_elem_info_set_item = _fn("snd_ctl_elem_info_set_item", None, P, ctypes.c_uint)
+snd_ctl_elem_info_get_item_name = _fn("snd_ctl_elem_info_get_item_name", ctypes.c_char_p, P)
+snd_ctl_elem_info_is_readable = _fn("snd_ctl_elem_info_is_readable", ctypes.c_int, P)
+snd_ctl_elem_info_is_writable = _fn("snd_ctl_elem_info_is_writable", ctypes.c_int, P)
+snd_ctl_elem_info_is_volatile = _fn("snd_ctl_elem_info_is_volatile", ctypes.c_int, P)
+snd_ctl_elem_info_is_inactive = _fn("snd_ctl_elem_info_is_inactive", ctypes.c_int, P)
+snd_ctl_elem_info_is_locked = _fn("snd_ctl_elem_info_is_locked", ctypes.c_int, P)
+snd_ctl_elem_value_malloc = _fn("snd_ctl_elem_value_malloc", ctypes.c_int, ctypes.POINTER(P))
+snd_ctl_elem_value_free = _fn("snd_ctl_elem_value_free", None, P)
+snd_ctl_elem_value_set_numid = _fn("snd_ctl_elem_value_set_numid", None, P, ctypes.c_uint)
+snd_ctl_elem_read = _fn("snd_ctl_elem_read", ctypes.c_int, P, P)
+snd_ctl_elem_write = _fn("snd_ctl_elem_write", ctypes.c_int, P, P)
+snd_ctl_elem_value_get_boolean = _fn("snd_ctl_elem_value_get_boolean", ctypes.c_int, P, ctypes.c_uint)
+snd_ctl_elem_value_set_boolean = _fn("snd_ctl_elem_value_set_boolean", None, P, ctypes.c_uint, ctypes.c_long)
+snd_ctl_elem_value_get_integer = _fn("snd_ctl_elem_value_get_integer", ctypes.c_long, P, ctypes.c_uint)
+snd_ctl_elem_value_set_integer = _fn("snd_ctl_elem_value_set_integer", None, P, ctypes.c_uint, ctypes.c_long)
+snd_ctl_elem_value_get_integer64 = _fn("snd_ctl_elem_value_get_integer64", ctypes.c_longlong, P, ctypes.c_uint)
+snd_ctl_elem_value_set_integer64 = _fn("snd_ctl_elem_value_set_integer64", None, P, ctypes.c_uint,
+                                       ctypes.c_longlong)
+snd_ctl_elem_value_get_enumerated = _fn("snd_ctl_elem_value_get_enumerated", ctypes.c_uint, P, ctypes.c_uint)
+snd_ctl_elem_value_set_enumerated = _fn("snd_ctl_elem_value_set_enumerated", None, P, ctypes.c_uint,
+                                        ctypes.c_uint)
+snd_ctl_elem_value_get_byte = _fn("snd_ctl_elem_value_get_byte", ctypes.c_ubyte, P, ctypes.c_uint)
+snd_ctl_elem_value_set_byte = _fn("snd_ctl_elem_value_set_byte", None, P, ctypes.c_uint, ctypes.c_ubyte)
+snd_ctl_elem_value_get_iec958 = _fn("snd_ctl_elem_value_get_iec958", None, P, ctypes.c_void_p)
+snd_ctl_elem_value_set_iec958 = _fn("snd_ctl_elem_value_set_iec958", None, P, ctypes.c_void_p)
+snd_ctl_subscribe_events = _fn("snd_ctl_subscribe_events", ctypes.c_int, P, ctypes.c_int)
+snd_ctl_event_malloc = _fn("snd_ctl_event_malloc", ctypes.c_int, ctypes.POINTER(P))
+snd_ctl_read = _fn("snd_ctl_read", ctypes.c_int, P, P)
+snd_ctl_event_get_type = _fn("snd_ctl_event_get_type", ctypes.c_int, P)
+snd_ctl_event_elem_get_mask = _fn("snd_ctl_event_elem_get_mask", ctypes.c_uint, P)
+snd_ctl_event_elem_get_numid = _fn("snd_ctl_event_elem_get_numid", ctypes.c_uint, P)
+
+TYPES = {1: "BOOLEAN", 2: "INTEGER", 3: "ENUMERATED", 4: "BYTES", 5: "IEC958", 6: "INTEGER64"}
+IFACES = {0: "CARD", 1: "HWDEP", 2: "MIXER", 3: "PCM", 4: "RAWMIDI", 5: "TIMER", 6: "SEQUENCER"}
+IEC958_SIZE = 176                   # struct snd_aes_iec958: status[24], subcode[147], pad, dig_subframe[4]
+EVENT_ELEM = 0
+MASK_REMOVE, MASK_VALUE = 0xFFFFFFFF, 1
+
+
+class AlsaError(Exception):
+    def __init__(self, what, rc):
+        super().__init__(f"{what}: {os.strerror(-rc)}")
+        self.errno = -rc
+
+
+def _check(what, rc):
+    if rc < 0:
+        raise AlsaError(what, rc)
+    return rc
+
+
+def _new(malloc):
+    p = P()
+    _check("malloc", malloc(ctypes.byref(p)))
+    return p
+
+
+class Ctl:
+    """One open control interface of the card."""
+
+    def __init__(self, card):
+        self.h = P()
+        _check(f"opening hw:{card}", snd_ctl_open(ctypes.byref(self.h), f"hw:{card}".encode(), 0))
+        self.info = _new(snd_ctl_elem_info_malloc)
+        self.value = _new(snd_ctl_elem_value_malloc)
+
+    def close(self):
+        if self.h:
+            snd_ctl_close(self.h)
+            self.h = P()
+        snd_ctl_elem_info_free(self.info)
+        snd_ctl_elem_value_free(self.value)
+
+    def card_info(self):
+        ci = _new(snd_ctl_card_info_malloc)
+        _check("card info", snd_ctl_card_info(self.h, ci))
+        return {"id": snd_ctl_card_info_get_id(ci).decode(), "name": snd_ctl_card_info_get_name(ci).decode(),
+                "longname": snd_ctl_card_info_get_longname(ci).decode(),
+                "driver": snd_ctl_card_info_get_driver(ci).decode()}
+
+    def numids(self):
+        lst = _new(snd_ctl_elem_list_malloc)
+        try:
+            _check("element list", snd_ctl_elem_list(self.h, lst))
+            n = snd_ctl_elem_list_get_count(lst)
+            _check("element list", snd_ctl_elem_list_alloc_space(lst, n))
+            _check("element list", snd_ctl_elem_list(self.h, lst))
+            ids = [snd_ctl_elem_list_get_numid(lst, i) for i in range(snd_ctl_elem_list_get_used(lst))]
+            snd_ctl_elem_list_free_space(lst)
+            return ids
+        finally:
+            snd_ctl_elem_list_free(lst)
+
+    def elem_info(self, numid):
+        i = self.info
+        snd_ctl_elem_info_set_numid(i, numid)
+        _check(f"element {numid}", snd_ctl_elem_info(self.h, i))
+        t = snd_ctl_elem_info_get_type(i)
+        d = {"numid": numid, "iface": IFACES.get(snd_ctl_elem_info_get_interface(i), "?"),
+             "name": snd_ctl_elem_info_get_name(i).decode(), "index": snd_ctl_elem_info_get_index(i),
+             "type": TYPES.get(t, str(t)), "count": snd_ctl_elem_info_get_count(i),
+             "access": {"read": bool(snd_ctl_elem_info_is_readable(i)),
+                        "write": bool(snd_ctl_elem_info_is_writable(i)),
+                        "volatile": bool(snd_ctl_elem_info_is_volatile(i)),
+                        "inactive": bool(snd_ctl_elem_info_is_inactive(i)),
+                        "locked": bool(snd_ctl_elem_info_is_locked(i))}}
+        if t == 2:
+            d.update(min=snd_ctl_elem_info_get_min(i), max=snd_ctl_elem_info_get_max(i),
+                     step=snd_ctl_elem_info_get_step(i))
+        elif t == 6:
+            d.update(min=snd_ctl_elem_info_get_min64(i), max=snd_ctl_elem_info_get_max64(i),
+                     step=snd_ctl_elem_info_get_step64(i))
+        elif t == 3:
+            items = []
+            for k in range(snd_ctl_elem_info_get_items(i)):
+                snd_ctl_elem_info_set_item(i, k)
+                _check(f"element {numid} item {k}", snd_ctl_elem_info(self.h, i))
+                items.append(snd_ctl_elem_info_get_item_name(i).decode())
+            d["items"] = items
+        return d
+
+    def read(self, info):
+        v = self.value
+        snd_ctl_elem_value_set_numid(v, info["numid"])
+        _check(f"reading {info['name']}", snd_ctl_elem_read(self.h, v))
+        t, n = info["type"], info["count"]
+        if t == "BOOLEAN":
+            return [bool(snd_ctl_elem_value_get_boolean(v, k)) for k in range(n)]
+        if t == "INTEGER":
+            return [snd_ctl_elem_value_get_integer(v, k) for k in range(n)]
+        if t == "INTEGER64":
+            return [snd_ctl_elem_value_get_integer64(v, k) for k in range(n)]
+        if t == "ENUMERATED":
+            return [snd_ctl_elem_value_get_enumerated(v, k) for k in range(n)]
+        if t == "BYTES":
+            return bytes(snd_ctl_elem_value_get_byte(v, k) for k in range(n)).hex()
+        if t == "IEC958":
+            buf = ctypes.create_string_buffer(IEC958_SIZE)
+            snd_ctl_elem_value_get_iec958(v, buf)
+            return buf.raw[:24].hex()
+        return None
+
+    def write(self, info, value):
+        v = self.value
+        snd_ctl_elem_value_set_numid(v, info["numid"])
+        _check(f"reading {info['name']}", snd_ctl_elem_read(self.h, v))
+        t, n = info["type"], info["count"]
+        if t in ("BYTES", "IEC958"):
+            data = bytes.fromhex(value)
+            if t == "IEC958":
+                if len(data) != 24:
+                    raise ValueError("IEC958: 24 bytes of channel status expected")
+                buf = ctypes.create_string_buffer(IEC958_SIZE)
+                snd_ctl_elem_value_get_iec958(v, buf)
+                ctypes.memmove(buf, data, 24)
+                snd_ctl_elem_value_set_iec958(v, buf)
+            else:
+                if len(data) != n:
+                    raise ValueError(f"{n} bytes expected")
+                for k, b in enumerate(data):
+                    snd_ctl_elem_value_set_byte(v, k, b)
+        else:
+            if not isinstance(value, list) or len(value) != n:
+                raise ValueError(f"a list of {n} values expected")
+            for k, x in enumerate(value):
+                if t == "BOOLEAN":
+                    snd_ctl_elem_value_set_boolean(v, k, 1 if x else 0)
+                elif t == "INTEGER":
+                    snd_ctl_elem_value_set_integer(v, k, int(x))
+                elif t == "INTEGER64":
+                    snd_ctl_elem_value_set_integer64(v, k, int(x))
+                elif t == "ENUMERATED":
+                    snd_ctl_elem_value_set_enumerated(v, k, int(x))
+                else:
+                    raise ValueError(f"type {t} can't be written")
+        _check(f"writing {info['name']}", snd_ctl_elem_write(self.h, v))
+
+
+# --------------------------------------------------------------------------
+# The card: element descriptions, access serialized, events to subscribers
+
+class Card:
+    def __init__(self, card, read_only):
+        self.card = card
+        self.read_only = read_only
+        self.lock = threading.Lock()
+        self.ctl = None
+        self.info = {}                  # numid -> element description
+        self.card_info = None
+        self.subscribers = []
+        self.sub_lock = threading.Lock()
+        threading.Thread(target=self._events, daemon=True).start()
+
+    def _open(self):
+        """Opens the card if needed and reads the element descriptions; with
+        self.lock held."""
+        if self.ctl is None:
+            self.ctl = Ctl(self.card)
+            self.card_info = self.ctl.card_info()
+            self.info = {n: self.ctl.elem_info(n) for n in self.ctl.numids()}
+        return self.ctl
+
+    def _drop(self, e):
+        if isinstance(e, AlsaError) and e.errno in (errno.ENODEV, errno.EBADFD, errno.ENOENT):
+            if self.ctl:
+                self.ctl.close()
+            self.ctl = None
+
+    def _call(self, f):
+        with self.lock:
+            try:
+                return f(self._open())
+            except AlsaError as e:
+                self._drop(e)
+                raise
+
+    def controls(self):
+        def f(ctl):
+            out = []
+            for n, i in sorted(self.info.items()):
+                d = dict(i)
+                try:
+                    d["value"] = ctl.read(i) if i["access"]["read"] else None
+                except AlsaError as e:
+                    d["value"], d["error"] = None, str(e)
+                out.append(d)
+            return {"card": self.card_info, "read_only": self.read_only, "controls": out}
+        return self._call(f)
+
+    def values(self, numids=None):
+        def f(ctl):
+            out = {}
+            for n in numids or sorted(self.info):
+                i = self.info.get(n)
+                if i and i["access"]["read"]:
+                    try:
+                        out[n] = ctl.read(i)
+                    except AlsaError as e:
+                        out[n] = {"error": str(e)}
+            return out
+        return self._call(f)
+
+    def write(self, numid, value):
+        if self.read_only:
+            raise PermissionError("the server runs read-only")
+
+        def f(ctl):
+            i = self.info.get(numid)
+            if i is None:
+                raise KeyError(numid)
+            if not i["access"]["write"]:
+                raise PermissionError(f"{i['name']} is read-only")
+            ctl.write(i, value)
+            return ctl.read(i)
+        return self._call(f)
+
+    # change notifications: an own handle, blocking reads in this thread
+    def _events(self):
+        present = None
+        while True:
+            try:
+                ctl = Ctl(self.card)
+            except AlsaError:
+                if present is not False:
+                    present = False
+                    self._publish("card", {"present": False})
+                time.sleep(2)
+                continue
+            if present is not True:
+                if present is False:
+                    with self.lock:         # descriptions may have changed
+                        if self.ctl:
+                            self.ctl.close()
+                        self.ctl = None
+                    self._publish("reload", {})
+                present = True
+            try:
+                _check("subscribe", snd_ctl_subscribe_events(ctl.h, 1))
+                ev = _new(snd_ctl_event_malloc)
+                while True:
+                    _check("event", snd_ctl_read(ctl.h, ev))
+                    if snd_ctl_event_get_type(ev) != EVENT_ELEM:
+                        continue
+                    mask = snd_ctl_event_elem_get_mask(ev)
+                    numid = snd_ctl_event_elem_get_numid(ev)
+                    if mask == MASK_REMOVE or mask & ~MASK_VALUE:
+                        with self.lock:
+                            if self.ctl:
+                                self.ctl.close()
+                            self.ctl = None
+                        self._publish("reload", {})
+                    elif mask & MASK_VALUE:
+                        try:
+                            v = self.values([numid]).get(numid)
+                        except AlsaError:
+                            continue
+                        self._publish("value", {"numid": numid, "value": v})
+            except AlsaError:
+                ctl.close()
+                with self.lock:
+                    if self.ctl:
+                        self.ctl.close()
+                    self.ctl = None
+                present = False
+                self._publish("card", {"present": False})
+                time.sleep(1)
+
+    def subscribe(self):
+        q = queue.Queue(maxsize=1000)
+        with self.sub_lock:
+            self.subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q):
+        with self.sub_lock:
+            self.subscribers.remove(q)
+
+    def _publish(self, kind, data):
+        with self.sub_lock:
+            for q in self.subscribers:
+                try:
+                    q.put_nowait((kind, data))
+                except queue.Full:
+                    pass
+
+
+# --------------------------------------------------------------------------
+# HTTP
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "aes42hat-web"
+    card = None                         # set in main()
+
+    def log_message(self, fmt, *args):
+        if self.server.verbose:
+            super().log_message(fmt, *args)
+
+    def _json(self, obj, status=200):
+        body = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, status, msg):
+        self._json({"error": msg}, status)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        try:
+            if url.path == "/api/controls":
+                return self._json(self.card.controls())
+            if url.path == "/api/values":
+                q = parse_qs(url.query).get("numid")
+                ids = [int(x) for x in ",".join(q).split(",") if x] if q else None
+                return self._json({str(k): v for k, v in self.card.values(ids).items()})
+            if url.path == "/api/events":
+                return self._events()
+        except AlsaError as e:
+            return self._error(503, str(e))
+        except ValueError as e:
+            return self._error(400, str(e))
+        self._static(url.path)
+
+    def do_PUT(self):
+        url = urlsplit(self.path)
+        parts = url.path.strip("/").split("/")
+        if len(parts) != 3 or parts[:2] != ["api", "controls"] or not parts[2].isdigit():
+            return self._error(404, "not found")
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(n) or b"{}")
+            value = self.card.write(int(parts[2]), body.get("value"))
+            self._json({"numid": int(parts[2]), "value": value})
+        except KeyError:
+            self._error(404, "no such element")
+        except PermissionError as e:
+            self._error(403, str(e))
+        except (ValueError, TypeError, json.JSONDecodeError) as e:
+            self._error(400, str(e))
+        except AlsaError as e:
+            self._error(409 if e.errno in (errno.EBUSY, errno.EPERM) else 503, str(e))
+
+    def _events(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        q = self.card.subscribe()
+        try:
+            self.wfile.write(b"retry: 2000\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    kind, data = q.get(timeout=15)
+                    msg = f"event: {kind}\ndata: {json.dumps(data)}\n\n"
+                except queue.Empty:
+                    msg = ": keepalive\n\n"
+                self.wfile.write(msg.encode())
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            self.card.unsubscribe(q)
+
+    def _static(self, path):
+        if path in ("", "/"):
+            path = "/index.html"
+        full = os.path.realpath(os.path.join(STATIC, path.lstrip("/")))
+        if not full.startswith(STATIC + os.sep) or not os.path.isfile(full):
+            return self._error(404, "not found")
+        with open(full, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", mimetypes.guess_type(full)[0] or "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--card", default="AES42HAT", help="ALSA card (default AES42HAT)")
+    ap.add_argument("--bind", default="0.0.0.0", help="address to listen on (default all, 0.0.0.0)")
+    ap.add_argument("--port", type=int, default=8042, help="port (default 8042)")
+    ap.add_argument("--read-only", action="store_true", help="refuse writes")
+    ap.add_argument("-v", "--verbose", action="store_true", help="log requests")
+    args = ap.parse_args()
+    mimetypes.add_type("text/javascript", ".js")
+    Handler.card = Card(args.card, args.read_only)
+    srv = Server((args.bind, args.port), Handler)
+    srv.verbose = args.verbose
+    print(f"aes42hat-web: card {args.card}, http://{args.bind}:{args.port}/"
+          + (" (read-only)" if args.read_only else ""), file=sys.stderr, flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
