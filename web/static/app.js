@@ -178,13 +178,14 @@ function bind() {
   }
 }
 
-function render(numid) {
+// force: also a selection that has the focus (else it may be open just now)
+function render(numid, force = false) {
   const c = controls.get(numid);
   if (!c) return;
   for (const el of $$(`[data-numid="${numid}"]`)) {
     if (c.value == null) continue;
     if (el.tagName === "SELECT") {
-      if (document.activeElement !== el) el.value = c.value[0];
+      if (force || document.activeElement !== el) el.value = c.value[0];
     } else if (el.tagName === "INPUT") {
       el.checked = !!c.value[0];
     } else {
@@ -570,7 +571,7 @@ function renderRaw(c) {
 async function api(path, opts) {
   const r = await fetch(path, opts);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `${r.status} ${r.statusText}`);
+  if (!r.ok) throw Object.assign(new Error(j.error || `${r.status} ${r.statusText}`), {status: r.status});
   return j;
 }
 
@@ -596,8 +597,10 @@ async function write(numid, value) {
     if (controls.get(numid)?.type === "IEC958") setTimeout(() => refresh([numid]), 300);
     return true;
   } catch (e) {
-    toast(`${controls.get(numid)?.name}: ${e.message}`);
-    render(numid);                  // back to the value in effect
+    const name = controls.get(numid)?.name;
+    toast(`${name}: ${name === "Clock Source" && e.status === 409
+      ? "can't be changed while an audio stream is open (PipeWire usually keeps one open)" : e.message}`);
+    render(numid, true);            // back to the value in effect
     return false;
   }
 }
