@@ -74,6 +74,20 @@ public:
     /** Set the overflow client (nullptr: none), enabling the interrupt. */
     void setClient(Client *client);
 
+    /** Client called directly in interrupt context on a compare match. */
+    class CompareClient {
+    protected:
+        ~CompareClient() =default;
+    public:
+        virtual void compareMatch() =0;
+    };
+
+    /** Call the client once, when the counter reaches the given value.
+     * @param ch Channel number, in mode `compare`; only one such channel
+     * @param value Counter value, at least 2 counts ahead
+     */
+    void startCompare(unsigned ch, uint16_t value, CompareClient &client);
+
     /** Request loading of the match values written since the last call.
      *
      * Only with Parameters::sync: match values (CnV) written with setMatch()
@@ -99,6 +113,7 @@ public:
         compareToggle,  //!< Channel compare toggles output
         pwmPos,         //!< positive PWM output (rising on overflow, falling on compare)
         pwmNeg,         //!< negative PWM output (falling on overflow, rising on compare)
+        compare,        //!< Channel compare without output, see startCompare()
     };
 
     /** Operating parameters for the FTM. */
@@ -113,7 +128,7 @@ public:
         uint16_t mod;       //!< Counter modulus (value where it resets)
         uint16_t hcyc;      //!< Half cycle reload value (= reload opportunity)
         struct Channel {
-            uint8_t mode:3; //!< Channel mode (see enum Mode)
+            uint8_t mode:4; //!< Channel mode (see enum Mode)
             uint8_t inv:1;  //!< Inverted output
             uint8_t trig:1; //!< Channel outputs trigger pulse
             uint8_t intr:1; //!< Channel interrupt enable
@@ -130,6 +145,8 @@ private:
     Handler *overflow_;
     Handler *reload_;
     Client *client_;
+    CompareClient *compare_;
+    uint8_t compareCh_;
 };
 
 } // namespace

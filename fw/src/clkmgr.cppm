@@ -32,18 +32,25 @@ import srcbus;
  * quantization (one bit clock, 326 ns at 48 kHz) couldn't be averaged out.
  * The asynchronous counter dithers it (see PhaseMeter).
  *
- * Each BLS pulse requests the transmit block sequence for all four channels,
- * and passes the BLS capture of FTM0 (reference channel) to the phase meter.
+ * Each BLS pulse passes the BLS capture of FTM0 (reference channel) to the
+ * phase meter, and requests the transmit block sequences for all four
+ * channels, delayed by txDelay (compare channel of FTM0): the SRC4392 copy
+ * their transmit buffers 1.3 to 1.7 frames after the rising BLS edge, i.e. up
+ * to 54 us at 32 kHz, and they must not be written at that time.
  */
-export class Clkmgr : public arm::Interrupt {
+export class Clkmgr : public arm::Interrupt, public lpc865::Ftm::CompareClient {
 public:
     void isr() override;
+    void compareMatch() override;
 
-    Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq, lpc865::Ftm &ftm, uint8_t refCh, PhaseMeter &phase);
+    Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq, lpc865::Ftm &ftm, uint8_t refCh, uint8_t cmpCh, PhaseMeter &phase);
 
 private:
+    static constexpr uint16_t txDelay = 525;    //!< 70 us in FTM0 counts (7.5 MHz)
+
     uint8_t irq_;
     uint8_t refCh_;
+    uint8_t cmpCh_;
     lpc865::Pint &pint_;
     SrcBus &bus_;
     lpc865::Ftm &ftm_;

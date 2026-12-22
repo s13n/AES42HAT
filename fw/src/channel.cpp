@@ -274,11 +274,13 @@ bool Channel::txPrepare(SrcBus::TxBlock &blk) {
     auto regs = src_.regs();
     blk.ctrl2 = uint8_t(regs[0x08 - 1]);
     blk.singleRate = (uint8_t(regs[0x07 - 1]) & 0x60) == 0x60;  // TXDIV = 512
-    if (!txDirty_ || suspended_)
-        return false;
-    txDirty_ = false;
+    if (suspended_)
+        return false;           // the host is changing the data: the chip repeats the last block
     auto cs = src_.txcs();
-    enterCrcc(cs);              // in the host image too, so that it reads back as sent
+    if (txDirty_) {
+        txDirty_ = false;
+        enterCrcc(cs);          // in the host image too, so that it reads back as sent
+    }
     auto u = src_.txu();
     for (unsigned i = 0; i < 48; ++i) {
         blk.cs[i] = uint8_t(cs[i]);
@@ -296,7 +298,6 @@ void Channel::regPrepare(SrcBus::RegBlock &blk) {
 
 void Channel::regDone() {
     regDoneGen_ = regSentGen_;
-    txDirty_ = true;            // the chip only takes page 2 data once it is configured (TXCUS)
     if (regListener_)
         regListener_->post();
 }

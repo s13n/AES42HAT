@@ -23,8 +23,8 @@ import lpc8.SPI;
  * - Receive block of one chip: receiver status 0x13..0x15, then page 1
  *   channel status and user data, back to page 0.
  * - Transmit block of one chip: page 2 channel status and user data, with
- *   the UA-to-TA buffer transfer disabled (TXBTD) meanwhile. Only when the
- *   client has new data.
+ *   the UA-to-TA buffer transfer disabled (TXBTD) meanwhile. For every block,
+ *   whether the data has changed or not.
  * - Register write of one chip: page 0 registers 0x01..0x33.
  *
  * Page 2 is written at a lower SPI clock than used otherwise: the chip mixes up
@@ -68,8 +68,7 @@ public:
         ~Client() =default;
     public:
         virtual void rxDone(RxBlock const &) =0;    //!< Receive sequence completed
-        /** Update transmit data if needed; returns true if there is new data.
-         * Otherwise the block is left alone or incomplete. */
+        /** Provide transmit data; false: skip this block (the chip repeats the last one). */
         virtual bool txPrepare(TxBlock &) =0;
         virtual void regPrepare(RegBlock &) =0;      //!< Provide register data to write
         virtual void regDone() {}                    //!< Register write sequence completed

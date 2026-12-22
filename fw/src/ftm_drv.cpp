@@ -48,6 +48,18 @@ void lpc865::Ftm::setClient(Client *client) {
     hw.SC = sc;
 }
 
+void lpc865::Ftm::startCompare(unsigned ch, uint16_t value, CompareClient &client) {
+    auto &hw = *in_.registers;
+    compare_ = &client;
+    compareCh_ = uint8_t(ch);
+    // Output compare without SYNCEN: the value takes effect at the next count
+    hw.C[ch].V = { .VAL = value };
+    auto csc = hw.C[ch].SC.get();
+    csc.CHF = 0;                // from an earlier wrap of the counter
+    csc.CHIE = 1;
+    hw.C[ch].SC = csc;
+}
+
 void lpc865::Ftm::sync() {
     auto &hw = *in_.registers;
     hw.SYNC = SYNC{ .CNTMAX = 1, .SWSYNC = 1 };
@@ -64,6 +76,8 @@ lpc865::Ftm::Ftm(Intgr const &in, Exception ex, Parameters const &par)
     , overflow_{nullptr}
     , reload_{nullptr}
     , client_{nullptr}
+    , compare_{nullptr}
+    , compareCh_{0}
 {
     static constexpr C_SC cscTbl[] = {
         { .ELSA = 0, .ELSB = 0, .MSA = 0, .MSB = 0 },   // off
@@ -74,6 +88,7 @@ lpc865::Ftm::Ftm(Intgr const &in, Exception ex, Parameters const &par)
         { .ELSA = 1, .ELSB = 0, .MSA = 1, .MSB = 0 },   // compareToggle
         { .ELSA = 0, .ELSB = 1, .MSA = 0, .MSB = 1 },   // pwmPos
         { .ELSA = 1, .ELSB = 1, .MSA = 0, .MSB = 1 },   // pwmNeg
+        { .ELSA = 0, .ELSB = 0, .MSA = 1, .MSB = 0 },   // compare
     };
 
     auto &hw = *in_.registers;
@@ -100,7 +115,7 @@ lpc865::Ftm::Ftm(Intgr const &in, Exception ex, Parameters const &par)
         hw.C[i].V = 0xFFFF;
         oinit |= ch.inv ? oiMask : 0;
         pol |= ch.inv ? polMask : 0;
-        pwmen |= ch.mode >= pwmCombine ? pwmenMask : 0;
+        pwmen |= ch.mode >= pwmCombine && ch.mode != compare ? pwmenMask : 0;
         if ((i & 1) == 0 && ch.mode == pwmCombine) {
             comb |= combineMask;
             comb |= compMask;
@@ -123,6 +138,15 @@ lpc865::Ftm::Ftm(Intgr const &in, Exception ex, Parameters const &par)
 
 void lpc865::Ftm::isr() {
     auto &hw = *in_.registers;
+    if (compare_) {
+        auto csc = hw.C[compareCh_].SC.get();
+        if (csc.CHIE && csc.CHF) {
+            csc.CHF = 0;
+            csc.CHIE = 0;
+            hw.C[compareCh_].SC = csc;
+            compare_->compareMatch();
+        }
+    }
     auto sc = hw.SC.get();
     if ((overflow_ || client_) && sc.TOF) {
         sc.TOF = 0;

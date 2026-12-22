@@ -12,13 +12,22 @@ module clkmgr;
 
 void Clkmgr::isr() {
     pint_.clear(irq_);
-    bus_.requestTx();
-    phase_.reference(ftm_.getCapture(refCh_));
+    uint16_t bls = ftm_.getCapture(refCh_);
+    if (uint16_t(ftm_.getCount() - bls) < txDelay - 8)
+        ftm_.startCompare(cmpCh_, uint16_t(bls + txDelay), *this);
+    else
+        bus_.requestTx();       // interrupt served late
+    phase_.reference(bls);
 }
 
-Clkmgr::Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq, lpc865::Ftm &ftm, uint8_t refCh, PhaseMeter &phase)
+void Clkmgr::compareMatch() {
+    bus_.requestTx();
+}
+
+Clkmgr::Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq, lpc865::Ftm &ftm, uint8_t refCh, uint8_t cmpCh, PhaseMeter &phase)
     : irq_{irq}
     , refCh_{refCh}
+    , cmpCh_{cmpCh}
     , pint_{pint}
     , bus_{bus}
     , ftm_{ftm}

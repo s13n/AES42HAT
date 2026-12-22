@@ -166,7 +166,7 @@ static std::initializer_list<std::byte> const srcInitData = {
 static lpc865::Ftm::Parameters const ftm0par{ .ps=3, .clks=1, .mod=0xFFFF
     , .ch = {
         { .mode=::Ftm::capturePos },    // BLS time stamping
-        {},                             // unused    
+        { .mode=::Ftm::compare },       // delay of the transmit block sequences
         { .mode=::Ftm::captureNeg },    // INTA time stamping
         { .mode=::Ftm::captureNeg },    // INTB time stamping
         { .mode=::Ftm::captureNeg },    // INTC time stamping
@@ -225,7 +225,7 @@ static Channel chan[4] = {
     { i_channel[2], srcbus, ftm0, pint, svcreq, phasemeter },
     { i_channel[3], srcbus, ftm0, pint, svcreq, phasemeter }
 };
-static Clkmgr clkmgr{pint, srcbus, 4, ftm0, 0, phasemeter};
+static Clkmgr clkmgr{pint, srcbus, 4, ftm0, 0, 1, phasemeter};
 // The WKT runs from the low power oscillator (CLKSEL = 1), nominally 10 kHz
 // but with a wide tolerance; about one measurement per second is enough.
 static ConsoleOutput consoleOut{ usart1, usart0, i_SWM0, chan };   // microphone console output to the host

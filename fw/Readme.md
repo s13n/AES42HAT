@@ -61,18 +61,24 @@ scenario, to relieve the CPU of handling the actual data transfer.
 Note that all 5 trigger signals (BLS, INTA, INTB, INTC, INTD) are connected to
 support time stamping with FTM0. This permits phase measurements (see below), as
 well as frequency measurements. FTM0 has 6 channels, of which 5 are used for
-this purpose.
+this purpose, and channel 1 for delaying the transmit block sequences (see below).
 
 #### SPI transfer scheduling
 
 SPI0 is shared by all four SRC4392, so the transfers compete for it:
 
-- **Transmit blocks** (trigger: BLS). At each trigger, the C and U data of the
-  channels whose data has changed are written, one chip after the other. The
-  chip repeats its buffers by itself otherwise. The transfer from its UA to its
-  TA buffers is disabled during the write (TXBTD), so that no half written block
-  is sent. After a register write sequence, the data is written again, as the
-  chip only accepts it once it is configured.
+- **Transmit blocks** (trigger: BLS, delayed by 70 µs). For every block, the C and
+  U data of all four channels are written, one chip after the other, whether
+  they have changed or not. So the full load is the normal case, and a wrong
+  byte in a chip is corrected with the next block. A channel is left out while
+  the host accesses its data; the chip then repeats the last block.
+
+  The delay (compare channel 1 of FTM0) keeps the writes away from the time at
+  which the chips copy their UA to their TA buffers: 1.3 to 1.7 frames after the
+  rising BLS edge, measured with the TBTI interrupt on all chips at 32 to
+  192 kHz, i.e. after 54 µs at most. That transfer is also disabled during a
+  write (TXBTD), so that no half written block is sent, should a write ever be
+  late. Without the delay, this would block every transfer of channel A.
 - **Receive blocks** (trigger: INT of the respective SRC4392). The receivers are
   independent, so there are four triggers that can occur at different times and
   rates. Each causes a read of the C and U data of that channel.
@@ -1017,8 +1023,9 @@ channel 0. The four transceivers' interrupt outputs `INTx` use timer channels
 2..5 on pins `PIO0_19`, `PIO0_20`, `PIO1_5` and `PIO1_6`. Alternatively, the
 `UCKx` signals can be used on pins `PIO0_22`, `PIO0_21`, `PIO1_4` and `PIO1_3`.
 
-Channel 1 of FTM0 remains unused: its pin alternatives are taken by other
-functions (see "RCLK measurement"). `WCLK` is generated with SPI1 instead (see
+Channel 1 of FTM0 delays the transmit block sequences (see "SPI transfer
+scheduling"). It has no pin, as its alternatives are taken by other functions
+(see "RCLK measurement"). `WCLK` is generated with SPI1 instead (see
 "WCLK generation").
 
 ### FTM1 operation
@@ -1197,7 +1204,7 @@ SRC4392 take MCLK as reference for the DIR and the SRC, and in the controller
 `CLKIN` only feeds the system PLL, which only drives `CLKOUT` (TP9).
 
 The FTM0 channels can't be used: their pins are fixed (UM11607 table 389), and
-those of the free channel 1 are taken (`MISO`, `CSC`, `MODB`). Instead, the
+those of channel 1 are taken (`MISO`, `CSC`, `MODB`). Instead, the
 firmware (module `rclkmeter`, class `RclkMeter`) lets a DMA channel count:
 
 - On request of the host (board control 0x20), `CLKOUT` is switched to the
