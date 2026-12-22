@@ -127,8 +127,8 @@ whose completion indicates that the SPI bus has really finished the sequence.
 #### SPI speed of the SRC4392's C and U buffers
 
 The SRC4392 is specified for SPI clocks up to 40 MHz, but its C and U buffers
-(pages 1 and 2) are slower. Accessed too fast, single bytes take the value of
-the following byte in the transfer. As left and right subchannel alternate in
+(pages 1 and 2) are slower. Written too fast, single bytes take the value of the
+following byte in the transfer; read too fast, that of the previous one. As left and right subchannel alternate in
 the buffers, this doesn't show while both carry the same data.
 
 The limit follows the frame rate: the chip apparently accesses the buffers in
@@ -146,7 +146,8 @@ slowly over SWD:
 | 96 kHz | 0.16 µs | 0.07 / 0.13 µs | none at 0.27 µs |
 | 192 kHz | 0.08 µs | none at 0.07 µs | none at 0.27 µs |
 
-Reads need twice as long, two slots per byte (200 reads each, on page 2; the
+Reads need nearly two slots per byte, else a byte isn't fetched in time and the
+previous one is read again (200 reads each, on page 2; the
 receive buffers of page 1 may follow the frame rate of the received signal,
 which is untested):
 
@@ -156,6 +157,10 @@ which is untested):
 | 44.1 kHz | 0.71 µs | 0.53 µs (15 MHz) / 0.67 µs (12 MHz) |
 | 48 kHz | 0.65 µs | 0.53 µs (15 MHz) / 0.67 µs (12 MHz) |
 | 96 kHz | 0.33 µs | none at 0.40 µs (20 MHz) |
+
+The first byte of a read is the most critical one: with 1.64 slots per byte, it
+is the only one that fails (33 of 400 reads), at 1.51 slots nearly so (79 of 84
+errors); only from there on down, the other bytes fail in numbers as well.
 
 Gaps between the bytes (EOF and DLY.FRAME_DELAY) at 30 MHz instead of
 a lower clock left a few errors at 32 kHz, for unknown reasons.
