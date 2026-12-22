@@ -869,6 +869,15 @@ They are 3.3V logic compliant, so if you are using a debug probe that needs a
 sense voltage to determine the logic levels it should use, like many probes by
 Segger, you need to provide a 3.3V voltage.
 
+Two probes have been used: a SEGGER J-Link, and a Raspberry Pi Debug Probe
+(CMSIS-DAP) with OpenOCD and `openocd.cfg` (2026-12-22: flashing, breakpoints,
+watchpoints and single steps with `gdb-multiarch`, SWD at 5 MHz). `J8` has
+SWCLK on pin 1, ground on pin 2 and SWDIO on pin 3; if the probe finds no
+target, SWCLK and SWDIO may be swapped. While the controller is halted, it
+doesn't answer on I2C and may block the bus, so unbind the kernel driver first
+(`echo 1-0074 | sudo tee /sys/bus/i2c/drivers/aes42hat/unbind`) and bind it
+again afterwards.
+
 The debug probe doesn't control the RESET signal. The SWD debug port of the
 LPC865 is disabled while the chip is in reset. If debugging is to work, the
 Raspberry PI first needs to release the RESET signal connected to its `GPIO12`.
