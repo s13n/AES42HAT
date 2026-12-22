@@ -571,7 +571,7 @@ function renderRaw(c) {
 async function api(path, opts) {
   const r = await fetch(path, opts);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j.error || `${r.status} ${r.statusText}`), {status: r.status});
+  if (!r.ok) throw Object.assign(new Error(j.error || `${r.status} ${r.statusText}`), {status: r.status, streams: j.streams});
   return j;
 }
 
@@ -588,6 +588,21 @@ async function load() {
   setConn("ok", "connected");
 }
 
+// why the clock source can't change now, and what to do about it
+function clockBusy(streams) {
+  const users = new Map();              // program -> what it does
+  for (const {pcm, program} of streams) {
+    const p = program ?? "an unknown program";
+    users.set(p, [...(users.get(p) ?? []), pcm.endsWith("p") ? "playback" : "recording"]);
+  }
+  const list = [...users].map(([p, w]) => `${p} (${[...new Set(w)].join(" and ")})`).join(", ");
+  let s = `The clock source can't be changed while the card is in use, to avoid disturbing the audio. In use by: ${list}.\n`;
+  if ([...users.keys()].some(p => p !== "pipewire")) s += "Stop playback and recording there first.\n";
+  if (users.has("pipewire")) s += "PipeWire keeps the card open even when nothing is playing. To release it, run on the Pi, as the user logged in there:\n"
+    + "    systemctl --user stop wireplumber\nThis interrupts all audio on the Pi. After the change, run the same with “start”.";
+  return s.trim();
+}
+
 async function write(numid, value) {
   try {
     const r = await api(`/api/controls/${numid}`, {method: "PUT", headers: {"Content-Type": "application/json"},
@@ -598,8 +613,8 @@ async function write(numid, value) {
     return true;
   } catch (e) {
     const name = controls.get(numid)?.name;
-    toast(`${name}: ${name === "Clock Source" && e.status === 409
-      ? "can't be changed while an audio stream is open (PipeWire usually keeps one open)" : e.message}`);
+    if (name === "Clock Source" && e.streams?.length) toast(clockBusy(e.streams), 20000);
+    else toast(`${name}: ${e.message}`);
     render(numid, true);            // back to the value in effect
     return false;
   }
@@ -659,13 +674,13 @@ function setConn(state, text) {
 }
 
 let toastTimer;
-function toast(msg) {
+function toast(msg, ms = 6000) {
   const t = $("#toast");
   ($("dialog[open]") ?? document.body).append(t);      // an open dialog covers everything outside it
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
 
 buildChannels();

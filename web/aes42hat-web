@@ -15,7 +15,9 @@ HTTP API (JSON):
                                 reads one element in quick succession for the
                                 given time (at most 3000 ms) and returns the
                                 distinct values: {numid, reads, values}
-  PUT  /api/controls/NUMID      {"value": [...]} writes, returns the new value
+  PUT  /api/controls/NUMID      {"value": [...]} writes, returns the new value;
+                                if busy (409), "streams" lists the open PCM
+                                streams with the program using each
   PUT  /api/console             {"channel": 0..3, "takeover": false} opens the
                                 microphone's console; the answer stays open and
                                 delivers one JSON object per line, see Console
@@ -35,10 +37,12 @@ import ctypes
 import ctypes.util
 import errno
 import fcntl
+import glob
 import json
 import mimetypes
 import os
 import queue
+import re
 import secrets
 import select
 import socket
@@ -276,6 +280,29 @@ class Ctl:
                 else:
                     raise ValueError(f"type {t} can't be written")
         _check(f"writing {info['name']}", snd_ctl_elem_write(self.h, v))
+
+
+def open_streams(card):
+    """The card's open PCM streams: [{"pcm": "pcm0p", "program": name or None}]"""
+    out = []
+    for path in sorted(glob.glob(f"/proc/asound/{glob.escape(card)}/pcm*/sub*/status")):
+        try:
+            with open(path) as f:
+                m = re.search(r"^owner_pid\s*: (\d+)", f.read(), re.M)
+            if not m:
+                continue                # closed
+            program = None
+            try:                        # the owner may be a thread with a name of its own
+                with open(f"/proc/{m[1]}/status") as f:
+                    pid = re.search(r"^Tgid:\s*(\d+)", f.read(), re.M)[1]
+                with open(f"/proc/{pid}/comm") as f:
+                    program = f.read().strip()
+            except OSError:
+                pass
+            out.append({"pcm": path.split("/")[-3], "program": program})
+        except OSError:
+            pass
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -671,7 +698,8 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, json.JSONDecodeError) as e:
             self._error(400, str(e))
         except AlsaError as e:
-            self._error(409 if e.errno in (errno.EBUSY, errno.EPERM) else 503, str(e))
+            busy = {"streams": open_streams(self.card.card)} if e.errno == errno.EBUSY else {}
+            self._json({"error": str(e), **busy}, 409 if e.errno in (errno.EBUSY, errno.EPERM) else 503)
 
     # PUT rather than POST, so that pages of other sites can't use it
     def _console(self, is_input):

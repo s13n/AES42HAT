@@ -216,7 +216,9 @@ td code { font-size: 12px; word-break: break-all; }
   color: #fff;
   padding: 8px 16px;
   border-radius: 6px;
-  max-width: 90vw;
+  max-width: min(640px, 90vw);
+  white-space: pre-wrap;
+  width: max-content;
 }
 
 /* console window */

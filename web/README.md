@@ -20,6 +20,10 @@ writes both sides. Linking them again copies left to right. The
 panel's title only reports what is unusual (separate subchannels, consumer
 format, all zero, wrong CRCC).
 
+The driver refuses to change the clock source while an audio stream is open.
+The page then tells which program has the card open and how to release it;
+PipeWire keeps it open even when nothing is playing.
+
 The received channel status is shown once while both subchannels agree, else
 for left and right.
 
@@ -65,7 +69,7 @@ from the npm packages, without the source map references):
 | `GET /api/controls` | card info, all control elements: numid, name, index, type, count, range or enum texts, access flags, value |
 | `GET /api/values[?numid=1,2]` | values of all or the given elements |
 | `GET /api/sample?numid=1[&ms=1000]` | reads one element in quick succession for the given time (at most 3 s), returns the distinct values |
-| `PUT /api/controls/NUMID` with `{"value": ...}` | writes, returns the value read back |
+| `PUT /api/controls/NUMID` with `{"value": ...}` | writes, returns the value read back; if busy (409), `streams` lists the open PCM streams and the programs using them |
 | `PUT /api/console` with `{"channel": 0, "takeover": false}` | opens the microphone's console; the answer stays open, one JSON object per line: `session` first, then `data` (base64), `pending` (bytes waiting), `closed` (reason); ends when the request is closed |
 | `PUT /api/console/input` with `{"session": ..., "data": base64, "clear": false}` | sends to the microphone; `clear` first drops what is waiting |
 | `GET /api/events` | server-sent events: `value` {numid, value} on ALSA change notifications, `reload` when elements change, `card` {present} |
