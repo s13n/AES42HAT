@@ -151,8 +151,10 @@ and at 15 MHz (0.53 µs) at double and quad rate, and holds the chip select for 
 SPI clocks (DLY.POST_DELAY) after the last byte.
 
 The control registers and the receive buffers (page 1) are not affected. They are
-accessed at 30 MHz. Verified for page 1 with a CMD 42 (48 kHz) at local rates of
-32, 48, 96 and 192 kHz; other input rates have not been tested.
+accessed at 30 MHz. Verified for page 1 with a CMD 42 in raw mode at 44.1, 48,
+88.2, 96, 176.4 and 192 kHz (command 5, local rate 48 kHz), and at 44.1 and
+192 kHz also with local rates of 32 and 192 kHz: 250 blocks each, without errors
+or missed blocks.
 
 The firmware doesn't read page 2. Should that be needed: reads need nearly two
 slots per byte, otherwise the previous byte is read again. The first byte is the
