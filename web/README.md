@@ -78,7 +78,8 @@ them once a second, and the channel status defaults, which the driver and
 the controller change without notification.
 
 Units and meanings known to the browser: deviation in 0.01 ppm (-32768: no
-signal), phantom voltage in 0.1 V (checked against 10 V ± 0.5 V while phantom
+signal; the channel panels show the average of the last 10 polls, the raw table
+single values), phantom voltage in 0.1 V (checked against 10 V ± 0.5 V while phantom
 power is on), rates as enum texts, channel status per AES3-2-2009 (as
 `test/aes3cs.py`). Controls the page doesn't know appear in the raw table.
 

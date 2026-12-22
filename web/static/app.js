@@ -16,6 +16,19 @@ const $$ = (sel, el = document) => Array.from(el.querySelectorAll(sel));
 const keyOf = (name, index = 0) => `${name}#${index}`;
 const ctl = (name, index = 0) => controls.get(byKey.get(keyOf(name, index)));
 
+// The deviation is measured over single windows (96 ms with a microphone in
+// mode 2) in steps of 1.4 ppm, so it is averaged over the latest polls. A real
+// change of frequency starts a new average.
+const DEV_AVG = 10, DEV_JUMP = 2000;    // polls; 0.01 ppm
+const deviations = new Map();           // numid -> latest values
+
+function averageDeviation(numid, v) {
+  let h = deviations.get(numid) ?? [];
+  if (v == null || v === -32768) return deviations.delete(numid);
+  if (h.length && Math.abs(v - h.reduce((a, b) => a + b) / h.length) > DEV_JUMP) h = [];
+  deviations.set(numid, [...h, v].slice(-DEV_AVG));
+}
+
 // --- formatting of values, by the meaning of the control -------------------
 
 const FMT = {
@@ -24,8 +37,8 @@ const FMT = {
   lamp: c => c.value[0] ? lamp("ok", "yes") : lamp("off", "no"),
   signal: c => c.value[0] ? lamp("ok", "receiving") : lamp("off", "no signal"),
   ppm: c => {
-    const v = c.value[0];
-    if (v === -32768) return lamp("off", "—");
+    if (c.value[0] === -32768) return lamp("off", "—");
+    const h = deviations.get(c.numid) ?? c.value, v = h.reduce((a, b) => a + b) / h.length;
     return `${v >= 0 ? "+" : "−"}${Math.abs(v / 100).toFixed(2)} ppm`;
   },
   volt: (c, ch) => {
@@ -593,6 +606,7 @@ function update(numid, value) {
   const c = controls.get(numid);
   if (!c) return;
   c.value = value && value.error ? null : value;
+  if (/^AES . Deviation$/.test(c.name)) averageDeviation(numid, c.value?.[0]);
   render(numid);
 }
 
