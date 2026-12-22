@@ -57,13 +57,6 @@ double, quad speed); capture and playback always run at the same rate.
 | `Clock Source` | `Internal`, `AES A`..`AES D`, `Word Clock`, `PTP`; can't change while a stream is open |
 | `External Rate` | nominal rate of an AES or word clock source (`none` for Internal and PTP); streams open only at this rate (read only) |
 | `Sample Rate` | nominal rate in effect (read only) |
-
-Both rates are enums with the unit in the text (`none`, `32 kHz` ..
-`192 kHz`, `other`), so that generic mixers show text rather than a slider
-(until 2026-12-22 integers in Hz). `aes42hat-ptpd` reads `Sample Rate` and
-understands both forms; an older `aes42hat-ptpd` must not run with the
-current driver: it takes the item number for the rate and detunes the host
-clock.
 | `Clock Locked` | lock state of the CS2000 (read only) |
 | `AES x Phantom Power Switch` | AES42 phantom power of channel x |
 | `AES x Remote Mode` | `Mode 2` / `Mode 3` remote control |
@@ -80,6 +73,19 @@ clock.
 | `AES x Capture Path` | `SRC` (default): the input always through the SRC4392's sample rate converter; `Auto`: directly from the receiver while the input is synchronous (firmware 6) |
 | `AES x Frequency Lock` | the input is synchronous to the local clock (read only, change notification) |
 | `AES x SRC Bypass` | the SRC is bypassed (read only, change notification) |
+
+`External Rate` and `Sample Rate` are enums with the unit in the text (`none`,
+`32 kHz` ..
+`192 kHz`, `other`), so that generic mixers show text rather than a slider
+(until 2026-12-22 integers in Hz). `aes42hat-ptpd` reads `Sample Rate` and
+understands both forms; an older `aes42hat-ptpd` must not run with the
+current driver: it takes the item number for the rate and detunes the host
+clock.
+
+`Clock Source` can't change while a stream is open, so as not to disturb the
+audio (`EBUSY`). PipeWire keeps the card open even when nothing is playing;
+`systemctl --user stop wireplumber` releases it (and interrupts all audio),
+the same with `start` brings it back.
 
 `alsactl store` keeps the settings, and they are restored at boot.
 
@@ -232,6 +238,9 @@ belongs in the plugin.
 
 - At 96 kHz the PTP servo locks the frequency but the phase error does not
   settle (30..50 µs rms).
+- CPU load on the Pi disturbs the PTP servo: about 200 ns rms phase error when
+  idle, 900 to 3000 ns while compiling and testing (2026-12-22). A microphone
+  in mode 2 follows these movements; frequency lock tolerates them since then.
 - The clock framework sets GPCLK2 to 47 998 Hz for 48 kHz (apparently without
   the divider's fraction; 96 kHz comes out exact); without `aes42hat-ptpd` the PTP source is then 42 ppm off.
 - Neither the MAC timestamping setting nor a PTP daemon is started at boot
@@ -240,7 +249,7 @@ belongs in the plugin.
   undecided.
 - The Word Clock source has not been tested with the driver yet.
 - The margin of the SRC bypass at 96 and 192 kHz has not been measured
-  (the CMD 42 only runs at 48 kHz).
+  (possible with a CMD 42 in pure mode, which runs at 44.1 to 192 kHz).
 - When the card registers again (module reload), `alsactl restore` sets
   the controls to the saved state, including phantom power.
 - Reloading the module: never `modprobe -r` while the card is bound. The

@@ -1147,8 +1147,8 @@ it has to produce the MCLK frequency announced. Under host control
 Verified 2026-12-21 with MCLK 24.576 MHz: BLS period 4, 2 and 1 ms at single,
 double and quad rate; the 8 channels loop back bit-exact through the Pi
 (INTLOOP) at 48 and 96 kHz. At 192 kHz, channels B and D come back shifted by
-one bit (bit clock 12.288 MHz), while A and C are correct: an open timing
-problem on data lines 1 and 3, not yet located.
+one bit (bit clock 12.288 MHz), while A and C are correct. The cause is two
+series resistors on the board, see erratum E2 in `hw/ERRATA.md`.
 
 ### RCLK source
 
@@ -1334,7 +1334,7 @@ frame, 5 s per step (`~/bench/slipsweep.py`):
 The AES11 window of +/-25 % around 0 thus keeps a margin of 0.13 frame
 (2.7 us at 48 kHz) to the critical zone. Whether the zone is fixed in time
 or in frames, i.e. how the margin looks at 96 and 192 kHz, is still to be
-measured; the CMD 42 only runs at 48 kHz.
+measured (possible with a CMD 42 in pure mode).
 
 ## I2C register maps
 
