@@ -5,16 +5,14 @@ MEMORY {
 
 SECTIONS {
     /* Place vector table at the beginning of flash */
+    /* Then fill the rest of the first sector with 0xFF: user code starts in
+       the second sector, clear of the CRP word at 0x2FC. Inside a section,
+       the location counter is relative to the section's start, which is 0
+       here; FILL takes effect as the section has contents. */
     .isr_vector : {
         KEEP(*(.isr_vector))
-    } > FLASH
-
-    /* Fill gap with 0xFF until 0x00000400 */
-    .gap : {
-        /* Align to 0x400 */
-        . = ALIGN(4);
         FILL(0xFF)
-        . = 0x00000400;
+        . = 0x400;
     } > FLASH
 
     /* User code starts at second sector */
@@ -68,16 +66,20 @@ SECTIONS {
         *(.rodata*)
     } > FLASH
 
-    .data : {
-        *(.data*)
-    } > RAM
-
     .bss : {
         /* First, as RAM starts 512-byte aligned: the DMA descriptor table */
         KEEP(*(.bss.dma_descs))
         *(.bss*)
         *(COMMON)
     } > RAM
+
+    /* Initialized data: runs in RAM, its initial values are stored in flash
+       (LOADADDR, used by the section table above). After .bss, so that the
+       DMA descriptor table stays at the start of RAM. */
+    .data : ALIGN(4) {
+        *(.data*)
+        . = ALIGN(4);
+    } > RAM AT> FLASH
 }
 
 /* Stack placement */
