@@ -146,12 +146,22 @@ slowly over SWD:
 | 96 kHz | 0.16 µs | 0.07 / 0.13 µs | none at 0.27 µs |
 | 192 kHz | 0.08 µs | none at 0.07 µs | none at 0.27 µs |
 
-Fast reads fail in the same way (at 48 kHz: errors at 0.4 µs per byte, none at
-0.53 µs). Gaps between the bytes (EOF and DLY.FRAME_DELAY) at 30 MHz instead of
+Reads need twice as long, two slots per byte (200 reads each, on page 2; the
+receive buffers of page 1 may follow the frame rate of the received signal,
+which is untested):
+
+| Frame rate | 2/64 frame | Time per byte: errors / none |
+|---|---|---|
+| 32 kHz | 0.98 µs | 0.80 µs (10 MHz) / 0.93 µs (8.6 MHz) |
+| 44.1 kHz | 0.71 µs | 0.53 µs (15 MHz) / 0.67 µs (12 MHz) |
+| 48 kHz | 0.65 µs | 0.53 µs (15 MHz) / 0.67 µs (12 MHz) |
+| 96 kHz | 0.33 µs | none at 0.40 µs (20 MHz) |
+
+Gaps between the bytes (EOF and DLY.FRAME_DELAY) at 30 MHz instead of
 a lower clock left a few errors at 32 kHz, for unknown reasons.
 
 The firmware uses 10 MHz (0.8 µs per byte) and a hold time of 1.5 µs
-(DLY.POST_DELAY = 15) for writes, 7.5 MHz for reads, and 30 MHz for the control
+(DLY.POST_DELAY = 15) for writes, 7.5 MHz (1.07 µs per byte) for reads, and 30 MHz for the control
 registers, which are not affected (module `srcbus`). Verified without errors at
 32, 48 and 192 kHz.
 

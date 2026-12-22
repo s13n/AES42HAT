@@ -63,8 +63,8 @@ constexpr uint8_t txbtd = 0x08;     // register 0x08: UA-to-TA buffer transfer d
 // to 40 MHz, but its C and U buffers (pages 1 and 2) don't keep up with that:
 // single bytes get the value of the next one (see the firmware Readme).
 constexpr uint32_t divReg = 1;      // 30 MHz: control registers
-constexpr uint32_t divRx = 7;       // 7.5 MHz: buffer reads (error-free up to 15 MHz at 48 kHz)
-constexpr uint32_t divTx = 5;       // 10 MHz: buffer writes (error-free up to 20 MHz at 48 kHz)
+constexpr uint32_t divRx = 7;       // 7.5 MHz: buffer reads (a byte per 2/64 frame at most: 8 MHz at 32 kHz)
+constexpr uint32_t divTx = 5;       // 10 MHz: buffer writes (a byte per 1/64 frame at most: 16 MHz at 32 kHz)
 
 // Hold time of the chip select after the last byte (DLY.POST_DELAY), in SPI
 // clocks. Buffer writes need it, else the last byte is lost: 0.3 us at 48 kHz.
