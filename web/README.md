@@ -23,13 +23,25 @@ format, all zero, wrong CRCC).
 The received channel status is shown once while both subchannels agree, else
 for left and right.
 
-"AES42 user data" opens a window with the status that an AES42 microphone sends
+"AES42 status and settings" opens a window with the status that an AES42 microphone sends
 in the user bits (AES42 annex D): current state (limiting, overload, mute, gain
 reduction), settings, features, type, serial number and versions. The button is
 active while a signal with user data is received. The microphone sends most
 pages only once a second, in a single block, so the window samples the user
 data in quick succession (`/api/sample`) and keeps the latest block of each
 page; pages not received for 6 s are dimmed.
+
+The same window sets what the microphone supports remote commands for (AES42
+annex A), according to the features it reports. Changes are sent at once. The
+settings of the direct commands (preattenuation, pattern, low-cut, gain, peak
+limiter, mute) and the sampling rate are reported back, so the window shows the
+microphone's actual state and tells if a value wasn't taken. The others show
+"not reported" until set, then the last value set in this browser window; it is
+forgotten when the signal goes away. Settings that share a data byte with one
+being set (e.g. compressor attack and recovery) are sent along: with their last
+value, or their default if unknown. Reset and storing the settings in the
+microphone ask for confirmation. "Reset" uses command 4 where supported, as the
+CMD 42 (software 03.00) ignores the resets of command 0.
 
 The Pi side (`aes42hat-web`, Python standard library, ALSA through ctypes on
 libasound) only serves ALSA's raw view; the presentation is the browser's

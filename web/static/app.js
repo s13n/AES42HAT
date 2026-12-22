@@ -238,13 +238,16 @@ function renderUdButton(ch) {
   const btn = $(`.udbtn[data-ch="${ch}"]`), c = udCtl(ch);
   if (!btn) return;
   const signal = !!ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0];
+  if (!signal) remoteSet[ch] = {};      // switched off: what was set may be gone
   const data = /[^0]/.test(c?.value ?? "");
   btn.disabled = !(signal && data);
   btn.title = !c ? "needs a newer driver" : !signal ? "no signal" : data ? "" : "no user data in the signal";
 }
 
 function openUd(ch) {
-  ud = {ch, pages: new Map(), differ: false};
+  ud = {ch, pages: new Map(), differ: false, pending: {}};
+  $("#udset").hidden = true;
+  $("#udset").dataset.key = "";
   const dlg = $("#ud");
   $(".letter", dlg).textContent = LETTERS[ch];
   $(".close", dlg).onclick = () => dlg.close();
@@ -295,6 +298,129 @@ function renderUd(error = "") {
     html += `<section class="${now - time > UD_STALE_MS ? "stale" : ""}"><h3>${p.title}</h3>${list(p.rows)}</section>`;
   }
   $("#udpages").innerHTML = html;
+  renderSettings();
+}
+
+// --- remote settings of the microphone --------------------------------------
+// Settings that the status page reports show the microphone's state; after a
+// change, the report must follow within UD_CONFIRM_MS. The others show what
+// was last set here.
+
+const UD_CONFIRM_MS = 3000;
+const remoteSet = LETTERS.map(() => ({}));      // per channel: command byte -> data byte last sent
+
+const micRate = ch => AES3.decode(AES3.fromHex(ctl("IEC958 Capture Default", ch)?.value))?.fs;
+
+// the value of a setting, or null if unknown
+function settingValue(s, status) {
+  if (s.report) return AES42.getField(s, s.report(status));
+  if (s.fromSignal) return AES42.optionsOf(s, status).find(([, t]) => t === micRate(ud.ch))?.[0] ?? null;
+  const data = remoteSet[ud.ch][s.cmd];
+  return data == null ? null : AES42.getField(s, data);
+}
+
+function renderSettings() {
+  const sec = $("#udset"), status = ud.pages.get("0")?.block, cmd = ctl(`AES ${LETTERS[ud.ch]} Remote Command`);
+  if (!status || !cmd) return;
+  // build the fields only when the set of features changes, so that an open
+  // selection isn't torn down by the updates
+  const key = [ud.ch, ...status.slice(3, 6), status[9], status[12]].join();
+  if (sec.dataset.key !== key) {
+    sec.dataset.key = key;
+    const fields = $(".fields", sec), buttons = $(".buttons", sec);
+    fields.innerHTML = buttons.innerHTML = "";
+    for (const s of AES42.SETTINGS) {
+      const has = !!s.has(status);
+      if (!has && !s.report) continue;
+      const row = document.createElement("label");
+      row.innerHTML = `<span>${escapeHtml(s.label)}</span>`;
+      let e;
+      if (!has) {
+        e = document.createElement("output");           // reported, but not settable
+      } else if (s.options) {
+        e = document.createElement("select");
+        fillSelect(e, [...(s.report ? [] : [["", s.fromSignal ? "—" : "not reported"]]), ...AES42.optionsOf(s, status)]);
+      } else {
+        e = document.createElement("input");
+        Object.assign(e, {type: "number", min: s.min, max: s.max, placeholder: "not reported"});
+      }
+      e.dataset.setting = s.id;
+      e.onchange = () => changeSetting(s, e);
+      row.append(e);
+      if (s.unit && has) row.append(s.unit);
+      fields.append(row);
+    }
+    for (const a of AES42.ACTIONS.filter(a => a.has(status))) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = a.label;
+      b.onclick = () => micAction(a);
+      buttons.append(b);
+    }
+    sec.hidden = false;
+  }
+  const on = !!ctl(`AES ${LETTERS[ud.ch]} Phantom Power Switch`)?.value?.[0];
+  const mode2 = ctl(`AES ${LETTERS[ud.ch]} Remote Mode`)?.value?.[0] === 0;
+  const why = readOnly ? "The server is read-only." : !on ? "Needs phantom power." : !mode2 ? "Needs remote control mode 2." : "";
+  $("#udsetnote").textContent = why || "Changes are sent at once. “Not reported”: the microphone doesn’t report this setting; shown is what was last set here.";
+  for (const s of AES42.SETTINGS) {
+    const e = $(`[data-setting="${s.id}"]`, sec);
+    if (!e) continue;
+    let v = settingValue(s, status);
+    if (e.tagName === "OUTPUT") {
+      e.textContent = s.options ? AES42.optionsOf(s, status).find(([i]) => i === v)?.[1] ?? "?" : `${v} ${s.unit ?? ""}`;
+      continue;
+    }
+    e.disabled = !!why;
+    const p = ud.pending[s.id];
+    if (p) {
+      if (v === p.value) delete ud.pending[s.id];
+      else if (Date.now() < p.until) continue;          // not confirmed yet
+      else {
+        delete ud.pending[s.id];
+        toast(`${s.label}: the microphone didn't take the value`);
+      }
+    }
+    if (document.activeElement !== e || p) e.value = v ?? "";
+  }
+}
+
+async function sendRemote(...pairs) {
+  return write(ctl(`AES ${LETTERS[ud.ch]} Remote Command`).numid, AES42.packet(pairs));
+}
+
+async function changeSetting(s, e) {
+  const session = ud, status = ud.pages.get("0").block, max = (1 << s.bits) - 1;
+  if (e.value === "") return renderSettings();
+  const v = Math.min(s.max ?? max, Math.max(s.min ?? 0, Math.round(Number(e.value)) || 0));
+  e.value = v;
+  // the other fields of the same data byte stay as they are: as just set, as
+  // reported, or else at their defaults (0)
+  const waiting = AES42.SETTINGS.filter(o => o.cmd === s.cmd && ud.pending[o.id]);
+  let data = s.report ? s.report(status) : remoteSet[ud.ch][s.cmd] ?? 0;
+  for (const o of waiting) data = AES42.setField(o, data, ud.pending[o.id].value);
+  const present = [s.cmd, data];
+  data = AES42.setField(s, data, v);
+  if (s.report || s.fromSignal) ud.pending[s.id] = {value: v, until: Date.now() + UD_CONFIRM_MS};
+  // The CMD 42 ignores a value it was sent before, even if it has reset the
+  // setting meanwhile (preattenuation, by a change of the sampling rate). So
+  // the reported state goes first, which changes nothing.
+  const ok = await sendRemote(...(s.report ? [present] : []), [s.cmd, data]);
+  if (ud !== session) return;
+  if (!ok) delete ud.pending[s.id];
+  else if (!s.report) remoteSet[ud.ch][s.cmd] = data;
+  renderSettings();
+}
+
+async function micAction(a) {
+  if (!confirm(a.ask)) return;
+  const session = ud;
+  if (!await sendRemote(a.pair)) return;
+  if (a.resets) { remoteSet[ud.ch] = {}; ud.pending = {}; }
+  renderSettings();
+  if (a.done) setTimeout(() => {
+    if (ud === session && !a.done(ud.pages.get("0").block)) toast(`${a.label}: the microphone didn't react`);
+  }, UD_CONFIRM_MS);
 }
 
 function renderTxCommon() {
@@ -440,9 +566,11 @@ async function write(numid, value) {
     update(numid, r.value);
     // the controller enters the CRCC with the next block: read it again
     if (controls.get(numid)?.type === "IEC958") setTimeout(() => refresh([numid]), 300);
+    return true;
   } catch (e) {
     toast(`${controls.get(numid)?.name}: ${e.message}`);
     render(numid);                  // back to the value in effect
+    return false;
   }
 }
 
@@ -501,6 +629,7 @@ function setConn(state, text) {
 let toastTimer;
 function toast(msg) {
   const t = $("#toast");
+  ($("dialog[open]") ?? document.body).append(t);      // an open dialog covers everything outside it
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toastTimer);

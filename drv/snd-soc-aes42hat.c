@@ -37,7 +37,8 @@
  * against the transmitted one, 0.01 ppm; -32768: no signal), "AES x
  * Phantom Voltage" (0.1 V; reading it clears the channel's phantom fault
  * service request) and "AES x User Data" (user bits of the latest block
- * received, 24 bytes left, 24 right). "IEC958 Capture Default" and "IEC958 Playback Default"
+ * received, 24 bytes left, 24 right). "AES x Remote Command" (write-only)
+ * sends up to 4 AES42 remote commands. "IEC958 Capture Default" and "IEC958 Playback Default"
  * with index 0..3 are the received and transmitted channel status.
  *
  * Transmitted channel status: the driver sets it at probe to AES3
@@ -218,6 +219,7 @@ struct aes42hat {
 	bool tx_link[AES42HAT_CHANNELS];	/* both subchannels from tx_cs[ch][0] */
 	struct snd_kcontrol *kc_tx_right[AES42HAT_CHANNELS];	/* for change notifications */
 	unsigned int tx_width;		/* sample width of the playback stream, 0 unknown */
+	unsigned long remote_done[AES42HAT_CHANNELS];	/* jiffies: remote commands sent by then */
 };
 
 static void aes42hat_cs_sync(struct aes42hat *hat);
@@ -1159,6 +1161,59 @@ static int aes42hat_userdata_get(struct snd_kcontrol *kcontrol, struct snd_ctl_e
 }
 
 /*
+ * "AES x Remote Command": up to 4 AES42 remote commands, pairs of command and
+ * data byte (AES42 annex A), sent once in this order; unused pairs are 0xff
+ * 0xff. Write-only, so that alsactl doesn't save and repeat them. Needs
+ * phantom power and remote mode 2.
+ *
+ * A write to the controller's buffer replaces commands not sent yet, so a put
+ * first waits until the previous ones are out: 24 bit periods of 1.33 ms each,
+ * twice that as a synchronization word may come before each of them.
+ */
+#define REMOTE_ADDR		0x76	/* the controller's remote command buffers */
+#define REMOTE_BUF		64	/* bytes per channel */
+#define REMOTE_BYTES		8
+#define REMOTE_CMD_MS		65
+
+static int aes42hat_remotecmd_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_BYTES;
+	uinfo->count = REMOTE_BYTES;
+	return 0;
+}
+
+static int aes42hat_remotecmd_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	int ch = PV_CH(kcontrol->private_value);
+	u8 buf[1 + REMOTE_BUF], mode;
+	struct i2c_msg m = { .addr = REMOTE_ADDR, .len = sizeof(buf), .buf = buf };
+	int ret, i, n = 0;
+
+	/* the whole buffer in one transfer: one pass sends exactly these */
+	memset(buf, 0xff, sizeof(buf));
+	buf[0] = ch * REMOTE_BUF;
+	memcpy(buf + 1, uc->value.bytes.data, REMOTE_BYTES);
+	for (i = 1; i <= REMOTE_BYTES; i += 2)
+		n += buf[i] != 0xff || buf[i + 1] != 0xff;
+
+	/* puts are serialized by the ALSA core, so remote_done needs no lock */
+	if (time_before(jiffies, hat->remote_done[ch]))
+		msleep(jiffies_to_msecs(hat->remote_done[ch] - jiffies));
+	mutex_lock(&hat->lock);
+	ret = ctl_ch_read(hat, ch, CTL_CH_MODE, &mode, 1);
+	if (!ret && (mode & (MODE_PHANTOM | MODE_REMOTE3)) != MODE_PHANTOM)
+		ret = -ENOLINK;		/* the controller would drop them */
+	if (!ret) {
+		ret = i2c_transfer(hat->ctl->adapter, &m, 1);
+		ret = ret < 0 ? ret : ret == 1 ? 1 : -EIO;
+		hat->remote_done[ch] = jiffies + msecs_to_jiffies(n * REMOTE_CMD_MS);
+	}
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+/*
  * "IEC958 Playback Con Mask" / "Pro Mask": the bits of the transmitted
  * channel status that "IEC958 Playback Default" sets. All bytes reach the
  * transmitter; not settable are the fields the driver keeps (sampling
@@ -1204,7 +1259,10 @@ static int aes42hat_iec958_mask_get(struct snd_kcontrol *kcontrol, struct snd_ct
 	  .get = aes42hat_vphantom_get, .private_value = CH_PV(ch, 0) },		\
 	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " User Data",	\
 	  .access = RO_VOLATILE, .info = aes42hat_userdata_info,			\
-	  .get = aes42hat_userdata_get, .private_value = CH_PV(ch, 0) }
+	  .get = aes42hat_userdata_get, .private_value = CH_PV(ch, 0) },		\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Remote Command",	\
+	  .access = SNDRV_CTL_ELEM_ACCESS_WRITE, .info = aes42hat_remotecmd_info,	\
+	  .put = aes42hat_remotecmd_put, .private_value = CH_PV(ch, 0) }
 
 /* IEC958 controls with index = channel; ASoC would reset the index to 0. */
 /*
@@ -1676,6 +1734,9 @@ static int aes42hat_probe(struct i2c_client *client)
 	ret = i2c_smbus_read_byte_data(hat->cs2000, 0x01);	/* device ID and revision */
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "clock synthesizer not responding\n");
+
+	for (i = 0; i < AES42HAT_CHANNELS; i++)
+		hat->remote_done[i] = jiffies;
 
 	/* Transmitted channel status: professional baseline, written with the
 	 * initial clock setup; zero again at unbind */

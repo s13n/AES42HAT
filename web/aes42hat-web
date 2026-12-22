@@ -231,7 +231,8 @@ class Ctl:
     def write(self, info, value):
         v = self.value
         snd_ctl_elem_value_set_numid(v, info["numid"])
-        _check(f"reading {info['name']}", snd_ctl_elem_read(self.h, v))
+        if info["access"]["read"]:
+            _check(f"reading {info['name']}", snd_ctl_elem_read(self.h, v))
         t, n = info["type"], info["count"]
         if t in ("BYTES", "IEC958"):
             data = bytes.fromhex(value)
@@ -354,7 +355,7 @@ class Card:
             if not i["access"]["write"]:
                 raise PermissionError(f"{i['name']} is read-only")
             ctl.write(i, value)
-            return ctl.read(i)
+            return ctl.read(i) if i["access"]["read"] else None
         return self._call(f)
 
     # change notifications: an own handle, blocking reads in this thread
