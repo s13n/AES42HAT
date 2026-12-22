@@ -154,17 +154,18 @@ select:disabled, input:disabled, button:disabled { opacity: 0.5; cursor: default
 form.txch { display: grid; gap: 6px; align-content: start; min-width: 0; background: var(--bg); padding: 10px 12px; }
 form.txch h3.txhead { margin: 0 0 4px; border: 0; padding: 0; font-size: 13px; text-transform: none; letter-spacing: 0; color: var(--text); }
 form.txch h3 .letter { color: var(--accent); }
-form.txch > label { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 8px; font-size: 13px; }
-form.txch > label > span { color: var(--muted); }
-form.txch > label > select, form.txch > label > input { width: 100%; min-width: 0; background: var(--panel); }
-form.txch label.disabled > span { opacity: 0.5; }
+form.txch .row { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; }
+form.txch .row > span { color: var(--muted); }
+form.txch .row > select, form.txch .row > input { width: 100%; min-width: 0; background: var(--panel); text-overflow: ellipsis; }
+form.txch .row > .right, form.txch .row.sides { display: none; }
+form.txch.split .row { grid-template-columns: 84px minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+form.txch.split .row > .right { display: block; }
+form.txch.split .row.sides { display: grid; font-size: 12px; }
+form.txch .row.disabled > span { opacity: 0.5; }
+form.txch .row.differs > span { color: var(--text); font-weight: 600; }
+form.txch .row.differs > select, form.txch .row.differs > input { border-color: var(--muted); }
 .txsub { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; margin-bottom: 4px; min-height: 26px; }
 .switchlabel { display: flex; align-items: center; gap: 8px; color: var(--muted); }
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
-.seg label { cursor: pointer; }
-.seg input { position: absolute; opacity: 0; width: 0; height: 0; }
-.seg span { display: inline-block; padding: 2px 10px; background: var(--panel); }
-.seg input:checked + span { background: var(--accent); color: #fff; }
 .crcline { margin-top: 4px; }
 .dirtyline { color: var(--warn); visibility: hidden; }
 form.txch.dirty .dirtyline { visibility: visible; }

@@ -86,20 +86,18 @@
     <h3 class="txhead">Channel <span class="letter"></span></h3>
     <div class="txsub">
       <label class="switchlabel"><label class="switch"><input type="checkbox" class="link"><span></span></label> subchannels linked</label>
-      <span class="seg" hidden>
-        <label><input type="radio" name="sub" value="0" checked><span>Left</span></label><label><input type="radio" name="sub" value="1"><span>Right</span></label>
-      </span>
     </div>
-    <label><span>Format</span><select name="pro"><option value="1">professional (AES3)</option><option value="0">consumer (IEC 60958-3)</option></select></label>
-    <label class="pro"><span>Data</span><select name="nonpcm"><option value="0">linear PCM</option><option value="1">non-PCM</option></select></label>
-    <label class="pro"><span>Emphasis</span><select name="emphasis"></select></label>
-    <label class="pro"><span>Channel mode</span><select name="chmode"></select></label>
-    <label class="pro"><span>User bits</span><select name="userbits"></select></label>
-    <label class="pro"><span>Alignment</span><select name="align"></select></label>
-    <label class="pro"><span>Reference</span><select name="dars"></select></label>
-    <label class="pro"><span>Channel no.</span><input name="chnum" type="number" min="1" max="128"></label>
-    <label class="pro"><span>Origin</span><input name="origin" maxlength="4" spellcheck="false"></label>
-    <label class="pro"><span>Destination</span><input name="dest" maxlength="4" spellcheck="false"></label>
+    <div class="row sides"><span></span><span>Left</span><span>Right</span></div>
+    <div class="row"><span>Format</span><select name="pro"><option value="1">professional</option><option value="0">consumer</option></select></div>
+    <div class="row pro"><span>Data</span><select name="nonpcm"><option value="0">linear PCM</option><option value="1">non-PCM</option></select></div>
+    <div class="row pro"><span>Emphasis</span><select name="emphasis"></select></div>
+    <div class="row pro"><span>Ch. mode</span><select name="chmode"></select></div>
+    <div class="row pro"><span>User bits</span><select name="userbits"></select></div>
+    <div class="row pro"><span>Alignment</span><select name="align"></select></div>
+    <div class="row pro"><span>Reference</span><select name="dars"></select></div>
+    <div class="row pro"><span>Ch. number</span><input name="chnum" type="number" min="1" max="128"></div>
+    <div class="row pro"><span>Origin</span><input name="origin" maxlength="4" spellcheck="false"></div>
+    <div class="row pro"><span>Destination</span><input name="dest" maxlength="4" spellcheck="false"></div>
     <div class="crcline muted small"></div>
     <div class="dirtyline small">changed, not applied yet</div>
     <div class="buttons">

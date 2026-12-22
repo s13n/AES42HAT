@@ -78,18 +78,24 @@ function buildTx() {
     const form = tpl.content.firstElementChild.cloneNode(true);
     form.dataset.ch = ch;
     $(".letter", form).textContent = L;
-    fillSelect(form.emphasis, AES3.options("emphasis"));
-    fillSelect(form.chmode, AES3.options("chmode"));
-    fillSelect(form.userbits, AES3.options("userbits"));
-    fillSelect(form.align, AES3.options("align"));
-    fillSelect(form.dars, AES3.options("dars"));
-    form.pro.onchange = () => proFields(form);
+    for (const n of ["emphasis", "chmode", "userbits", "align", "dars"]) fillSelect(form[n], AES3.options(n));
+    // second field per value for the right subchannel, named with a suffix
+    for (const row of $$(".row:not(.sides)", form)) {
+      const l = $("[name]", row), r = l.cloneNode(true), text = $("span", row).textContent;
+      r.name += RIGHT;
+      r.classList.add("right");
+      l.setAttribute("aria-label", text);
+      r.setAttribute("aria-label", `${text}, right subchannel`);
+      row.append(r);
+    }
     // edits not applied yet are kept from being overwritten by the polling
     form.oninput = ev => {
-      if (ev.target.name && ev.target.name !== "sub") setDirty(form, true);
+      if (!ev.target.name) return;
+      setDirty(form, true);
+      proFields(form);
     };
-    form.onsubmit = ev => { ev.preventDefault(); applyTx(form); };
-    form.prodefault.onclick = () => applyTx(form, AES3.proDefault());
+    form.onsubmit = ev => { ev.preventDefault(); applyTx(form, formBlock); };
+    form.prodefault.onclick = () => applyTx(form, () => AES3.proDefault());
     $(".link", form).onchange = async ev => {
       const c = TX.link(ch);
       if (!c) return;
@@ -97,7 +103,6 @@ function buildTx() {
       if (TX.right(ch)) await refresh([TX.right(ch).numid]);
       renderTxCh(ch, true);
     };
-    for (const r of $$('input[type="radio"]', form)) r.onchange = () => renderTxCh(ch, true);
     host.appendChild(form);
   });
 }
@@ -106,10 +111,22 @@ function setDirty(form, dirty) {
   form.classList.toggle("dirty", dirty);
 }
 
+const RIGHT = "_r";              // name suffix of the right subchannel's fields
+const isSplit = form => form.classList.contains("split");
+
+// enable the fields that apply to the format, mark values that differ
 function proFields(form) {
-  const pro = form.pro.value === "1";
-  for (const l of $$("label.pro", form)) l.classList.toggle("disabled", !pro);
-  for (const e of $$("label.pro select, label.pro input", form)) e.disabled = readOnly || !pro;
+  for (const row of $$(".row:not(.sides)", form)) {
+    const [l, r] = $$("[name]", row);
+    if (row.classList.contains("pro")) {
+      l.disabled = readOnly || form.pro.value !== "1";
+      r.disabled = readOnly || form["pro" + RIGHT].value !== "1";
+      row.classList.toggle("disabled", l.disabled && (!isSplit(form) || r.disabled));
+    }
+    row.classList.toggle("differs", isSplit(form) && l.value !== r.value);
+    // narrow fields: the full text as a tooltip
+    for (const e of [l, r]) e.title = e.selectedOptions?.[0]?.text ?? e.value;
+  }
 }
 
 function fillSelect(sel, entries) {
@@ -211,18 +228,13 @@ function renderTxCommon() {
   $("#txwl").textContent = d?.professional ? `${d.wordlength} (${d.aux})` : "—";
 }
 
-// sub: 0 left, 1 right; linked: always the left (both)
-function txSub(form) {
-  return $(".seg", form).hidden ? 0 : Number($('input[type="radio"]:checked', form).value);
-}
-
 function renderTxCh(ch, force) {
   const form = $(`form.txch[data-ch="${ch}"]`), l = TX.left(ch);
   if (!form || !l || l.value == null) return;
   const r = TX.right(ch), lk = TX.link(ch);
   const linked = lk ? !!lk.value?.[0] : true;
   $(".link", form).checked = linked;
-  $(".seg", form).hidden = linked;
+  form.classList.toggle("split", !linked);
   const bl = AES3.fromHex(l.value), br = r?.value != null ? AES3.fromHex(r.value) : bl;
   // CRCC: per subchannel; the controller enters it in professional format
   const crc = (b, name) => (b[0] & 1) ? (AES3.crcc(b) === b[23] ? lamp("ok", `${name}CRCC ok`) : lamp("bad", `${name}CRCC wrong`)) : lamp("off", `${name}no CRCC (consumer)`);
@@ -231,23 +243,24 @@ function renderTxCh(ch, force) {
   renderTxNote();
   if (!force && form.classList.contains("dirty")) return;
   setDirty(form, false);
-  const b = txSub(form) ? br : bl;
-  form.pro.value = b[0] & 1 ? "1" : "0";
-  form.nonpcm.value = b[0] & 2 ? "1" : "0";
-  form.emphasis.value = AES3.key(b[0], 2, 3);
-  form.chmode.value = AES3.key(b[1], 0, 4);
-  form.userbits.value = AES3.key(b[1], 4, 4);
-  form.align.value = AES3.key(b[2], 6, 2);
-  form.dars.value = AES3.key(b[4], 0, 2);
-  form.chnum.value = (b[3] & 0x80 ? b[3] & 0x0f : b[3] & 0x7f) + 1;
-  form.origin.value = AES3.ascii(b.slice(6, 10));
-  form.dest.value = AES3.ascii(b.slice(10, 14));
+  for (const [b, x] of [[bl, ""], [br, RIGHT]]) {
+    form["pro" + x].value = b[0] & 1 ? "1" : "0";
+    form["nonpcm" + x].value = b[0] & 2 ? "1" : "0";
+    form["emphasis" + x].value = AES3.key(b[0], 2, 3);
+    form["chmode" + x].value = AES3.key(b[1], 0, 4);
+    form["userbits" + x].value = AES3.key(b[1], 4, 4);
+    form["align" + x].value = AES3.key(b[2], 6, 2);
+    form["dars" + x].value = AES3.key(b[4], 0, 2);
+    form["chnum" + x].value = (b[3] & 0x80 ? b[3] & 0x0f : b[3] & 0x7f) + 1;
+    form["origin" + x].value = AES3.ascii(b.slice(6, 10));
+    form["dest" + x].value = AES3.ascii(b.slice(10, 14));
+  }
   proFields(form);
 }
 
 // notes in the collapsed panel's title: only what is out of the ordinary
 function renderTxNote() {
-  const notes = [];
+  const notes = [], separate = [];
   LETTERS.forEach((L, ch) => {
     const l = TX.left(ch), r = TX.right(ch), lk = TX.link(ch);
     if (!l || l.value == null) return;
@@ -256,37 +269,41 @@ function renderTxNote() {
     if (blocks.some(b => b.every(x => !x))) notes.push(lamp("warn", `${L}: all zero`));
     else if (blocks.some(b => !(b[0] & 1))) notes.push(lamp("warn", `${L}: consumer format`));
     if (blocks.some(b => (b[0] & 1) && AES3.crcc(b) !== b[23])) notes.push(lamp("bad", `${L}: CRCC wrong`));
-    if (blocks.length > 1) notes.push(`<span class="muted">${L}: subchannels separate</span>`);
+    if (blocks.length > 1) separate.push(L);
   });
+  if (separate.length) notes.push(`<span class="muted">subchannels separate: ${separate.join(", ")}</span>`);
   $("#txnote").innerHTML = notes.join(" ");
 }
 
-async function applyTx(form, bytes) {
-  const ch = Number(form.dataset.ch), sub = txSub(form);
-  const c = sub ? TX.right(ch) : TX.left(ch);
-  if (!c) return;
-  let b = bytes;
-  if (!b) {
-    if (form.pro.value === "1") {
-      b = AES3.fromHex(c.value);
-      if (!(b[0] & 1)) b = AES3.proDefault();
-      b[0] = (b[0] & ~2) | (form.nonpcm.value === "1" ? 2 : 0);
-      AES3.setField(b, 0, 2, form.emphasis.value || "001");
-      AES3.setField(b, 1, 0, form.chmode.value || "0000");
-      AES3.setField(b, 1, 4, form.userbits.value || "0000");
-      AES3.setField(b, 2, 6, form.align.value || "00");
-      AES3.setField(b, 4, 0, form.dars.value || "00");
-      const n = Math.min(128, Math.max(1, Number(form.chnum.value) || 1));
-      b[3] = (n - 1) & 0x7f;        // channel number, undefined multichannel mode
-      AES3.setAscii(b, 6, form.origin.value);
-      AES3.setAscii(b, 10, form.dest.value);
-    } else {
-      b = new Uint8Array(24);       // consumer: zero, the driver enters the sampling frequency
-    }
-  }
-  setDirty(form, false);
-  await write(c.numid, AES3.toHex(b));
-  if (!sub && TX.link(ch)?.value?.[0] && TX.right(ch)) setTimeout(() => refresh([TX.right(ch).numid]), 300);
+// the channel status block for one side of the form; x: name suffix
+function formBlock(form, x, current) {
+  const v = name => form[name + x].value;
+  if (v("pro") !== "1") return new Uint8Array(24);  // consumer: zero, the driver enters the sampling frequency
+  const b = current[0] & 1 ? current.slice() : AES3.proDefault();
+  b[0] = (b[0] & ~2) | (v("nonpcm") === "1" ? 2 : 0);
+  AES3.setField(b, 0, 2, v("emphasis") || "001");
+  AES3.setField(b, 1, 0, v("chmode") || "0000");
+  AES3.setField(b, 1, 4, v("userbits") || "0000");
+  AES3.setField(b, 2, 6, v("align") || "00");
+  AES3.setField(b, 4, 0, v("dars") || "00");
+  const n = Math.min(128, Math.max(1, Number(v("chnum")) || 1));
+  b[3] = (n - 1) & 0x7f;            // channel number, undefined multichannel mode
+  AES3.setAscii(b, 6, v("origin"));
+  AES3.setAscii(b, 10, v("dest"));
+  return b;
+}
+
+// write both sides, or only the left one (which sets both) while linked
+async function applyTx(form, block) {
+  const ch = Number(form.dataset.ch), l = TX.left(ch), r = TX.right(ch), split = isSplit(form);
+  if (!l) return;
+  const jobs = [[l, ""]];
+  if (split && r) jobs.push([r, RIGHT]);
+  // all values before the first write, whose answer may redraw the form
+  const data = jobs.map(([c, x]) => [c.numid, AES3.toHex(block(form, x, AES3.fromHex(c.value)))]);
+  for (const [numid, hex] of data) await write(numid, hex);
+  renderTxCh(ch, true);
+  if (!split && r) setTimeout(() => refresh([r.numid]), 300);
 }
 
 // raw table of all controls

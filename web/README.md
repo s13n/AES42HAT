@@ -14,8 +14,9 @@ channel has its own set of editable fields (format, data, emphasis, channel
 mode, user bits, alignment, reference, channel number, origin, destination)
 and shows whether the CRCC, entered by the controller, is right. Normally
 both subchannels of a channel are linked and get the same channel status;
-with "subchannels linked" switched off, Left/Right selects the one that the
-fields show and Apply writes. Linking them again copies left to right. The
+with "subchannels linked" switched off, there are two fields side by side for
+each value, left and right. Values that differ are highlighted, and Apply
+writes both sides. Linking them again copies left to right. The
 panel's title only reports what is unusual (separate subchannels, consumer
 format, all zero, wrong CRCC).
 
