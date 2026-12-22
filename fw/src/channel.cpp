@@ -5,10 +5,45 @@
  * @{
  */
 module;
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 module channel;
+
+namespace {
+
+/** AES3 channel status CRCC (AES3-2, 5.5.11): G(x) = x^8 + x^4 + x^3 + x^2 + 1,
+ * initial state all ones, over bytes 0..22 in transmission order. The
+ * SRC4392 buffers hold each byte bit-reversed (the first transmitted bit in
+ * the MSB), so the CRC runs MSB first over the buffer bytes, and its result
+ * is byte 23 as the buffer holds it. Table for one byte at a time. */
+constexpr auto crccTable = [] {
+    std::array<uint8_t, 256> t{};
+    for (unsigned i = 0; i < 256; ++i) {
+        uint8_t c = uint8_t(i);
+        for (unsigned b = 0; b < 8; ++b)
+            c = c & 0x80 ? uint8_t(c << 1) ^ 0x1D : uint8_t(c << 1);
+        t[i] = c;
+    }
+    return t;
+}();
+
+/** Enters the CRCC into byte 23 of both subchannels of a channel status
+ * buffer (left at even, right at odd addresses) that are in professional
+ * format (byte 0 bit 0, the buffer's MSB); consumer format has no CRCC. */
+void enterCrcc(std::span<std::byte> cs) {
+    for (unsigned sub = 0; sub < 2; ++sub) {
+        if (!(uint8_t(cs[sub]) & 0x80))
+            continue;
+        uint8_t crc = 0xFF;
+        for (unsigned i = sub; i < 46; i += 2)
+            crc = crccTable[crc ^ uint8_t(cs[i])];
+        cs[46 + sub] = std::byte(crc);
+    }
+}
+
+} // namespace
 
 
 bool Channel::select(uint8_t tgt) {
@@ -240,6 +275,7 @@ void Channel::txPrepare(SrcBus::TxBlock &blk) {
         return;
     txDirty_ = false;
     auto cs = src_.txcs();
+    enterCrcc(cs);              // in the host image too, so that it reads back as sent
     auto u = src_.txu();
     for (unsigned i = 0; i < 48; ++i) {
         blk.cs[i] = uint8_t(cs[i]);

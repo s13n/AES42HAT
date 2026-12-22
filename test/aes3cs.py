@@ -138,7 +138,8 @@ def _tod(samples, fs):
 
 def text(d, tx=False):
     """Human readable lines for a decoded block. With tx, the block is
-    transmit data, whose CRCC the SRC4392 transmitter computes itself."""
+    transmit data, whose CRCC the controller enters (firmware 7); before,
+    nothing did."""
     if not d["professional"]:
         return [f"format:        {d['format']}"]
     fs = d["fs"]
@@ -166,8 +167,6 @@ def text(d, tx=False):
     for k in ("byte5_reserved", "byte22_reserved"):
         if k in d:
             lines.append(f"{k.replace('_', ' ')}: 0x{d[k]:02X} (should be 0)")
-    if tx:
-        lines.append("CRCC:          computed by the transmitter")
-    else:
-        lines.append(f"CRCC:          0x{d['crcc']:02X} " + ("ok" if d["crcc_ok"] else "ERROR"))
+    lines.append(f"CRCC:          0x{d['crcc']:02X} " + ("ok" if d["crcc_ok"] else "ERROR")
+                 + (" (entered by the controller from firmware 7)" if tx and not d["crcc_ok"] else ""))
     return lines

@@ -734,6 +734,18 @@ out of step. Writes to page 2 (transmit C and U data) are always accepted,
 writes to page 1 (receive C and U data) never. Reads are possible in either
 mode.
 
+The transmitted channel status is the host's business: the controller leaves
+it at zero (consumer format, nothing indicated) until the host writes it, so
+that the signal shows whether a host (the driver) has taken care of it. The
+only thing the controller adds is the CRCC (byte 23) of a subchannel in
+professional format (byte 0 bit 0 set), firmware 7 onwards: whenever the host
+has changed page 2, the controller computes it over bytes 0..22 (AES3-2,
+5.5.11) and enters it in the image as well, so that it reads back as sent.
+The SRC4392 data sheet doesn't say that its transmitter computes it, and the
+LPC865's CRC engine only has fixed 16- and 32-bit polynomials, so this is
+done in software (a 256-byte table).
+In consumer format, byte 23 is left as written.
+
 The Linux driver (`sound/soc/codecs/src4xxx*.c`) uses page 0 only (regmap with
 `max_register = 0x33`) and accesses single registers. It hardly reads back,
 since it caches the non-volatile registers, assuming reset defaults for those

@@ -49,6 +49,7 @@ public:
     std::span<std::byte const> regs() const { return regs_; }
     std::span<std::byte const> rxcs() const { return rxcs_; }
     std::span<std::byte const> txcs() const { return txcs_; }
+    std::span<std::byte> txcs() { return txcs_; }
     std::span<std::byte const> txu() const { return txu_; }
 
     /** Pointer to the byte at address addr of the given page, or nullptr. */
