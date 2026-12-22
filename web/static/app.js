@@ -57,21 +57,53 @@ function buildChannels() {
       el.dataset.ctl = el.dataset.ctl.replace("$", L);
       el.dataset.ch = ch;
     }
-    for (const el of $$("[data-cs]", node)) el.dataset.ch = ch;
+    $(".rxcs", node).dataset.ch = ch;
     host.appendChild(node);
   });
 }
 
-function buildTxForm() {
-  const form = $("#txform");
-  fillSelect(form.emphasis, AES3.options("emphasis"));
-  fillSelect(form.chmode, AES3.options("chmode"));
-  fillSelect(form.userbits, AES3.options("userbits"));
-  fillSelect(form.align, AES3.options("align"));
-  fillSelect(form.dars, AES3.options("dars"));
-  form.pro.onchange = () => proFields(form);
-  form.onsubmit = ev => { ev.preventDefault(); applyTx(); };
-  form.prodefault.onclick = () => applyTx(AES3.proDefault());
+// transmitted channel status: per channel, with the subchannels linked
+// (one parameter set) or separate (left and right)
+const TX = {
+  left: ch => ctl("IEC958 Playback Default", ch),
+  right: ch => ctl("IEC958 Right Playback Default", ch),
+  link: ch => ctl("IEC958 Subchannel Link Playback Switch", ch),
+};
+
+function buildTx() {
+  const host = $("#txchannels");
+  host.innerHTML = "";
+  const tpl = $("#txch-tpl");
+  LETTERS.forEach((L, ch) => {
+    const form = tpl.content.firstElementChild.cloneNode(true);
+    form.dataset.ch = ch;
+    $(".letter", form).textContent = L;
+    fillSelect(form.emphasis, AES3.options("emphasis"));
+    fillSelect(form.chmode, AES3.options("chmode"));
+    fillSelect(form.userbits, AES3.options("userbits"));
+    fillSelect(form.align, AES3.options("align"));
+    fillSelect(form.dars, AES3.options("dars"));
+    form.pro.onchange = () => proFields(form);
+    // edits not applied yet are kept from being overwritten by the polling
+    form.oninput = ev => {
+      if (ev.target.name && ev.target.name !== "sub") setDirty(form, true);
+    };
+    form.onsubmit = ev => { ev.preventDefault(); applyTx(form); };
+    form.prodefault.onclick = () => applyTx(form, AES3.proDefault());
+    $(".link", form).onchange = async ev => {
+      const c = TX.link(ch);
+      if (!c) return;
+      await write(c.numid, [ev.target.checked]);
+      if (TX.right(ch)) await refresh([TX.right(ch).numid]);
+      renderTxCh(ch, true);
+    };
+    for (const r of $$('input[type="radio"]', form)) r.onchange = () => renderTxCh(ch, true);
+    host.appendChild(form);
+  });
+}
+
+function setDirty(form, dirty) {
+  form.classList.toggle("dirty", dirty);
 }
 
 function proFields(form) {
@@ -104,9 +136,13 @@ function bind() {
       el.onchange = () => write(c.numid, [el.checked]);
     }
   }
-  const form = $("#txform");
-  $$("input, select, button", form).forEach(e => { e.disabled = readOnly; });
-  proFields(form);
+  for (const form of $$("form.txch")) {
+    const ch = Number(form.dataset.ch), ok = !!TX.left(ch);
+    form.hidden = !ok;
+    $$("input, select, button", form).forEach(e => { e.disabled = readOnly; });
+    $(".link", form).disabled = readOnly || !TX.link(ch);
+    proFields(form);
+  }
 }
 
 function render(numid) {
@@ -125,13 +161,13 @@ function render(numid) {
   }
   // dependants
   if (/^AES . Phantom Power Switch$/.test(c.name)) render(ctl(c.name.replace("Power Switch", "Voltage"))?.numid);
-  if (c.name === "IEC958 Capture Default") renderCs(c);
-  if (c.name === "IEC958 Playback Default" || c.name === "Sample Rate") renderTx();
-  if (/^AES . Signal$/.test(c.name)) {
-    const cs = ctl("IEC958 Capture Default", LETTERS.indexOf(c.name[4]));
-    if (cs) renderCs(cs);
+  if (/^IEC958 (Right )?Capture Default$/.test(c.name)) renderRx(c.index);
+  if (/^AES . Signal$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
+  if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);
+  if (c.name === "Sample Rate") {
+    LETTERS.forEach((_, i) => renderRx(i));
+    renderTxCommon();
   }
-  if (c.name === "Sample Rate") for (const k of controls.values()) if (k.name === "IEC958 Capture Default") renderCs(k);
   renderRaw(c);
 }
 
@@ -142,44 +178,60 @@ function sampleRateHz() {
   return m ? parseFloat(m[1]) * 1000 : 0;
 }
 
-function renderCs(c) {
-  const dl = $(`[data-cs="${c.name}"][data-ch="${c.index}"]`);
-  if (!dl) return;
-  const b = AES3.fromHex(c.value);
-  const d = AES3.decode(b);
+const csRows = (b, fs, extra = "") => AES3.rows(AES3.decode(b), fs).map(([k, v, s]) =>
+  `<dt>${escapeHtml(k)}</dt><dd class="${s}">${escapeHtml(v)}</dd>`).join("") + extra;
+const sameBlock = (a, b) => a.length >= 23 && b.length >= 23 && a.slice(0, 24).every((v, k) => v === b[k]);
+
+// received channel status: one list while the subchannels agree, else two
+function renderRx(ch) {
+  const host = $(`.rxcs[data-ch="${ch}"]`), l = ctl("IEC958 Capture Default", ch);
+  if (!host || !l || l.value == null) return;
+  const r = ctl("IEC958 Right Capture Default", ch);
+  const bl = AES3.fromHex(l.value), br = r?.value != null ? AES3.fromHex(r.value) : null;
+  const empty = bl.every(x => !x) && (!br || br.every(x => !x));
   // without a signal the controller keeps the last block received
-  const stale = c.name === "IEC958 Capture Default" && !ctl(`AES ${LETTERS[c.index]} Signal`)?.value?.[0];
-  dl.classList.toggle("stale", stale && !d?.empty);
-  dl.innerHTML = (stale && !d?.empty ? `<dt></dt><dd class="warn">no signal: last block received</dd>` : "")
-    + AES3.rows(d, sampleRateHz()).map(([k, v, s]) =>
-      `<dt>${escapeHtml(k)}</dt><dd class="${s}">${escapeHtml(v)}</dd>`).join("");
+  const stale = !ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0] && !empty;
+  const fs = sampleRateHz();
+  let html = stale ? `<p class="warn small">no signal: last block received</p>` : "";
+  if (!br || sameBlock(bl, br)) {
+    html += `<dl class="csdl">${csRows(bl, fs)}</dl>`;
+  } else {
+    html += `<h4>Left subchannel</h4><dl class="csdl">${csRows(bl, fs)}</dl>`
+          + `<h4>Right subchannel</h4><dl class="csdl">${csRows(br, fs)}</dl>`;
+  }
+  host.innerHTML = html;
+  host.classList.toggle("stale", stale);
 }
 
-// transmitted channel status: one parameter set for the four channels,
-// which share the transmit clock; channel A is the reference
-const txControls = () => LETTERS.map((_, i) => ctl("IEC958 Playback Default", i)).filter(Boolean);
+function renderTxCommon() {
+  const l = TX.left(0);
+  if (!l || l.value == null) return;
+  const d = AES3.decode(AES3.fromHex(l.value));
+  $("#txfs").textContent = d?.fs ?? "—";
+  $("#txwl").textContent = d?.professional ? `${d.wordlength} (${d.aux})` : "—";
+}
 
-function renderTx() {
-  const form = $("#txform"), cs = txControls();
-  if (!cs.length || cs.some(c => c.value == null)) return;
-  const blocks = cs.map(c => AES3.fromHex(c.value));
-  const b = blocks[0], d = AES3.decode(b);
-  // bytes 0..22; byte 23 is the CRCC, which follows them
-  const differ = blocks.map((x, i) => x.slice(0, 23).some((v, k) => v !== b[k]) ? LETTERS[i] : null).filter(Boolean);
-  const crcBad = blocks.some(x => (x[0] & 1) && AES3.crcc(x) !== x[23]);
-  const notes = [];
-  const differText = `${differ.length > 1 ? "channels" : "channel"} ${differ.join(", ")} ${differ.length > 1 ? "differ" : "differs"} from A`;
-  if (differ.length) notes.push(lamp("warn", differText));
-  if (d && !d.empty && !d.professional) notes.push(lamp("warn", "consumer format"));
-  if (d?.empty) notes.push(lamp("warn", "all zero"));
-  if (crcBad) notes.push(lamp("bad", "CRCC wrong"));
-  $("#txnote").innerHTML = notes.join(" ");
+// sub: 0 left, 1 right; linked: always the left (both)
+function txSub(form) {
+  return $(".seg", form).hidden ? 0 : Number($('input[type="radio"]:checked', form).value);
+}
 
-  form.fs.value = d?.fs ?? "—";
-  form.wl.value = d?.professional ? `${d.wordlength} (${d.aux})` : "—";
-  form.crcc.innerHTML = !d?.professional ? "—" : crcBad ? lamp("bad", "wrong") : lamp("ok", `ok (A: 0x${b[23].toString(16).padStart(2, "0").toUpperCase()})`);
-  form.same.innerHTML = differ.length ? lamp("warn", differText) : lamp("ok", "identical");
-  if (form.contains(document.activeElement)) return;
+function renderTxCh(ch, force) {
+  const form = $(`form.txch[data-ch="${ch}"]`), l = TX.left(ch);
+  if (!form || !l || l.value == null) return;
+  const r = TX.right(ch), lk = TX.link(ch);
+  const linked = lk ? !!lk.value?.[0] : true;
+  $(".link", form).checked = linked;
+  $(".seg", form).hidden = linked;
+  const bl = AES3.fromHex(l.value), br = r?.value != null ? AES3.fromHex(r.value) : bl;
+  // CRCC: per subchannel; the controller enters it in professional format
+  const crc = (b, name) => (b[0] & 1) ? (AES3.crcc(b) === b[23] ? lamp("ok", `${name}CRCC ok`) : lamp("bad", `${name}CRCC wrong`)) : lamp("off", `${name}no CRCC (consumer)`);
+  $(".crcline", form).innerHTML = linked ? crc(bl, "") : `${crc(bl, "L: ")} &nbsp; ${crc(br, "R: ")}`;
+  if (ch === 0) renderTxCommon();
+  renderTxNote();
+  if (!force && form.classList.contains("dirty")) return;
+  setDirty(form, false);
+  const b = txSub(form) ? br : bl;
   form.pro.value = b[0] & 1 ? "1" : "0";
   form.nonpcm.value = b[0] & 2 ? "1" : "0";
   form.emphasis.value = AES3.key(b[0], 2, 3);
@@ -193,13 +245,30 @@ function renderTx() {
   proFields(form);
 }
 
-async function applyTx(bytes) {
-  const form = $("#txform"), cs = txControls();
-  if (!cs.length) return;
+// notes in the collapsed panel's title: only what is out of the ordinary
+function renderTxNote() {
+  const notes = [];
+  LETTERS.forEach((L, ch) => {
+    const l = TX.left(ch), r = TX.right(ch), lk = TX.link(ch);
+    if (!l || l.value == null) return;
+    const blocks = [AES3.fromHex(l.value)];
+    if (lk && !lk.value?.[0] && r?.value != null) blocks.push(AES3.fromHex(r.value));
+    if (blocks.some(b => b.every(x => !x))) notes.push(lamp("warn", `${L}: all zero`));
+    else if (blocks.some(b => !(b[0] & 1))) notes.push(lamp("warn", `${L}: consumer format`));
+    if (blocks.some(b => (b[0] & 1) && AES3.crcc(b) !== b[23])) notes.push(lamp("bad", `${L}: CRCC wrong`));
+    if (blocks.length > 1) notes.push(`<span class="muted">${L}: subchannels separate</span>`);
+  });
+  $("#txnote").innerHTML = notes.join(" ");
+}
+
+async function applyTx(form, bytes) {
+  const ch = Number(form.dataset.ch), sub = txSub(form);
+  const c = sub ? TX.right(ch) : TX.left(ch);
+  if (!c) return;
   let b = bytes;
   if (!b) {
     if (form.pro.value === "1") {
-      b = AES3.fromHex(cs[0].value);
+      b = AES3.fromHex(c.value);
       if (!(b[0] & 1)) b = AES3.proDefault();
       b[0] = (b[0] & ~2) | (form.nonpcm.value === "1" ? 2 : 0);
       AES3.setField(b, 0, 2, form.emphasis.value || "001");
@@ -215,8 +284,9 @@ async function applyTx(bytes) {
       b = new Uint8Array(24);       // consumer: zero, the driver enters the sampling frequency
     }
   }
-  document.activeElement?.blur();
-  for (const c of cs) await write(c.numid, AES3.toHex(b));
+  setDirty(form, false);
+  await write(c.numid, AES3.toHex(b));
+  if (!sub && TX.link(ch)?.value?.[0] && TX.right(ch)) setTimeout(() => refresh([TX.right(ch).numid]), 300);
 }
 
 // raw table of all controls
@@ -344,6 +414,6 @@ function toast(msg) {
 }
 
 buildChannels();
-buildTxForm();
+buildTx();
 events();
 poll();

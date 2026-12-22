@@ -7,13 +7,20 @@ functions (phantom power and voltage, remote control mode, mode 2 sync) and
 the received channel status decoded, and a raw table of all control
 elements.
 
-The four transmitters share the transmit clock, so the transmitted channel
-status is one parameter set (collapsed panel below the clock): opened, it
-shows all fields, the ones set by the user editable, sampling frequency and
-word length (driver) and CRCC (controller) as information. Apply writes it
-to all four channels; channel A is the reference, and channels that differ
-from it (e.g. after `iecset` on one index) are reported in the panel's
-title.
+The transmitted channel status is a collapsed panel below the clock. Its top
+row shows what is common to all channels, which share the transmit clock:
+sampling frequency and word length, both kept by the driver. Below it, each
+channel has its own set of editable fields (format, data, emphasis, channel
+mode, user bits, alignment, reference, channel number, origin, destination)
+and shows whether the CRCC, entered by the controller, is right. Normally
+both subchannels of a channel are linked and get the same channel status;
+with "subchannels linked" switched off, Left/Right selects the one that the
+fields show and Apply writes. Linking them again copies left to right. The
+panel's title only reports what is unusual (separate subchannels, consumer
+format, all zero, wrong CRCC).
+
+The received channel status is shown once while both subchannels agree, else
+for left and right.
 
 The Pi side (`aes42hat-web`, Python standard library, ALSA through ctypes on
 libasound) only serves ALSA's raw view; the presentation is the browser's
