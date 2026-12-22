@@ -28,8 +28,8 @@
  * With AES or word clock the sampling rate is the nominal rate nearest to
  * the received one (within 4 %), and streams can only open at that rate.
  * The source can't change while a stream is open. "External Rate" shows
- * the nominal rate of an AES or word clock source (else 0), "Sample Rate" the
- * nominal rate in effect, "Clock Locked" the lock state of the CS2000.
+ * the nominal rate of an AES or word clock source (else "none"), "Sample
+ * Rate" the nominal rate in effect; both are read-only enums ("48 kHz"), "Clock Locked" the lock state of the CS2000.
  *
  * Per channel A..D: "AES x Phantom Power Switch", "AES x Remote Mode"
  * (AES42 mode 2 or 3), "AES x Mic Sync Switch" (mode 2 PLL), and read-only
@@ -691,24 +691,44 @@ static int aes42hat_source_put(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	return ret ?: 1;
 }
 
-static int aes42hat_ext_rate_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+/*
+ * "External Rate" and "Sample Rate" are read-only enums whose texts carry
+ * the unit, so that generic mixers show text instead of a slider: "none"
+ * (0), the nominal rates, "other" for a rate outside the list.
+ */
+static const char * const aes42hat_rate_texts[] = {
+	"none", "32 kHz", "44.1 kHz", "48 kHz", "64 kHz", "88.2 kHz", "96 kHz",
+	"128 kHz", "176.4 kHz", "192 kHz", "other",
+};
+
+static_assert(ARRAY_SIZE(aes42hat_rate_texts) == ARRAY_SIZE(aes42hat_nominal_rates) + 2);
+
+static int aes42hat_rate_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
 {
-	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
-	uinfo->count = 1;
-	uinfo->value.integer.min = 0;
-	uinfo->value.integer.max = AES42HAT_RATE_MAX;
-	return 0;
+	return snd_ctl_enum_info(uinfo, 1, ARRAY_SIZE(aes42hat_rate_texts), aes42hat_rate_texts);
+}
+
+static unsigned int rate_item(unsigned int rate)
+{
+	int i;
+
+	if (!rate)
+		return 0;
+	for (i = 0; i < ARRAY_SIZE(aes42hat_nominal_rates); i++)
+		if (aes42hat_nominal_rates[i] == rate)
+			return i + 1;
+	return ARRAY_SIZE(aes42hat_rate_texts) - 1;
 }
 
 static int aes42hat_ext_rate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
-	uc->value.integer.value[0] = kctl_hat(kcontrol)->ext_rate;
+	uc->value.enumerated.item[0] = rate_item(kctl_hat(kcontrol)->ext_rate);
 	return 0;
 }
 
 static int aes42hat_rate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
-	uc->value.integer.value[0] = kctl_hat(kcontrol)->rate;
+	uc->value.enumerated.item[0] = rate_item(kctl_hat(kcontrol)->rate);
 	return 0;
 }
 
@@ -1332,7 +1352,7 @@ static const struct snd_kcontrol_new aes42hat_controls[] = {
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 		.name = "External Rate",
 		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
-		.info = aes42hat_ext_rate_info,
+		.info = aes42hat_rate_info,
 		.get = aes42hat_ext_rate_get,
 	},
 	{
@@ -1346,7 +1366,7 @@ static const struct snd_kcontrol_new aes42hat_controls[] = {
 		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 		.name = "Sample Rate",
 		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
-		.info = aes42hat_ext_rate_info,
+		.info = aes42hat_rate_info,
 		.get = aes42hat_rate_get,
 	},
 	AES42HAT_CHANNEL_CONTROLS(0, "A"),

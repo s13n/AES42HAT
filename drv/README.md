@@ -55,8 +55,15 @@ double, quad speed); capture and playback always run at the same rate.
 | Control | Function |
 |---------|----------|
 | `Clock Source` | `Internal`, `AES A`..`AES D`, `Word Clock`, `PTP`; can't change while a stream is open |
-| `External Rate` | nominal rate of an AES or word clock source (else 0); streams open only at this rate |
+| `External Rate` | nominal rate of an AES or word clock source (`none` for Internal and PTP); streams open only at this rate (read only) |
 | `Sample Rate` | nominal rate in effect (read only) |
+
+Both rates are enums with the unit in the text (`none`, `32 kHz` ..
+`192 kHz`, `other`), so that generic mixers show text rather than a slider
+(until 2026-12-22 integers in Hz). `aes42hat-ptpd` reads `Sample Rate` and
+understands both forms; an older `aes42hat-ptpd` must not run with the
+current driver: it takes the item number for the rate and detunes the host
+clock.
 | `Clock Locked` | lock state of the CS2000 (read only) |
 | `AES x Phantom Power Switch` | AES42 phantom power of channel x |
 | `AES x Remote Mode` | `Mode 2` / `Mode 3` remote control |

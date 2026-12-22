@@ -153,6 +153,18 @@ class Servo:
         if self.active and self.div0:
             self.gp.set_div(self.div0)
 
+    def rate_hz(self):
+        """'Sample Rate' in Hz: an enum such as '48 kHz' (driver of 2026-12-22
+        on), before an integer in Hz; 0 for 'none' or 'other'."""
+        v = self.mixer.get('Sample Rate')
+        if not isinstance(v, int):
+            return 0
+        items = self.mixer.items('Sample Rate')
+        if not items:
+            return v
+        m = re.fullmatch(r'([\d.]+) kHz', items.get(v, ''))
+        return round(float(m.group(1)) * 1000) if m else 0
+
     def check_mode(self):
         """Follow Clock Source and Sample Rate; (re)start the loop when needed."""
         if self.ptp_item is None:
@@ -161,12 +173,13 @@ class Servo:
             if self.ptp_item < 0:
                 log('the driver offers no Clock Source PTP')
         src = self.mixer.get('Clock Source')
-        rate = self.mixer.get('Sample Rate')
+        rate = self.rate_hz()
         active = src == self.ptp_item and isinstance(rate, int) and rate > 0
         if active and (not self.active or rate != self.rate):
             self.rate = rate
             self.div0 = Gpclk2.parent_rate() / rate
             self.integ = None
+            self.gp.set_div(self.div0)          # from the nominal divider, whatever was set before
             self.edges.take()
             log(f'PTP clock source active: {rate} Hz, nominal divider {self.div0:.6f}')
         elif not active and self.active:
