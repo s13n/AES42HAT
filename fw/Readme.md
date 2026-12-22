@@ -74,9 +74,11 @@ SPI0 is shared by all four SRC4392, so the transfers compete for it:
   the host accesses its data; the chip then repeats the last block.
 
   The delay (compare channel 1 of FTM0) keeps the writes away from the time at
-  which the chips copy their UA to their TA buffers: 1.3 to 1.7 frames after the
-  rising BLS edge, measured with the TBTI interrupt on all chips at 32 to
-  192 kHz, i.e. after 54 µs at most. That transfer is also disabled during a
+  which the chips copy their UA to their TA buffers. That happens around the
+  block start, which is 1.5 frames after the rising BLS edge (data sheet, figure
+  66; see "Phase detection"): the TBTI interrupt came after 1.3 to 1.7 frames on
+  all chips at 32 to 192 kHz, i.e. after 54 µs at most. It is a copy, not a swap
+  of two buffers: data written once stays readable in the UA buffers. That transfer is also disabled during a
   write (TXBTD), so that no half written block is sent, should a write ever be
   late. Without the delay, this would block every transfer of channel A.
 - **Receive blocks** (trigger: INT of the respective SRC4392). The receivers are
