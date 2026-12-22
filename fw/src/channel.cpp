@@ -270,9 +270,10 @@ void Channel::rxDone(SrcBus::RxBlock const &blk) {
     pint_.enable(in_.irq, 4);
 }
 
-void Channel::txPrepare(SrcBus::TxBlock &blk) {
+bool Channel::txPrepare(SrcBus::TxBlock &blk) {
+    blk.ctrl2 = uint8_t(src_.regs()[0x08 - 1]);
     if (!txDirty_ || suspended_)
-        return;
+        return false;
     txDirty_ = false;
     auto cs = src_.txcs();
     enterCrcc(cs);              // in the host image too, so that it reads back as sent
@@ -281,6 +282,7 @@ void Channel::txPrepare(SrcBus::TxBlock &blk) {
         blk.cs[i] = uint8_t(cs[i]);
         blk.u[i] = uint8_t(u[i]);
     }
+    return true;
 }
 
 void Channel::regPrepare(SrcBus::RegBlock &blk) {
@@ -292,6 +294,7 @@ void Channel::regPrepare(SrcBus::RegBlock &blk) {
 
 void Channel::regDone() {
     regDoneGen_ = regSentGen_;
+    txDirty_ = true;            // the chip only takes page 2 data once it is configured (TXCUS)
     if (regListener_)
         regListener_->post();
 }

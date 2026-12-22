@@ -22,9 +22,13 @@ import lpc8.SPI;
  * "SPI transfer scheduling" and "DMA-driven SPI sequences"):
  * - Receive block of one chip: receiver status 0x13..0x15, then page 1
  *   channel status and user data, back to page 0.
- * - Transmit block: page 2 channel status and user data, for all four chips
- *   back to back.
+ * - Transmit block of one chip: page 2 channel status and user data, with
+ *   the UA-to-TA buffer transfer disabled (TXBTD) meanwhile. Only when the
+ *   client has new data.
  * - Register write of one chip: page 0 registers 0x01..0x33.
+ *
+ * Pages 1 and 2 are accessed at a lower SPI clock than the registers: the chip
+ * mixes up bytes there when accessed fast.
  *
  * Every sequence leaves the chip on page 0. Requests may come from interrupt
  * handlers and from thread context; the next pending sequence is started when
@@ -52,6 +56,7 @@ public:
     struct TxBlock {
         uint8_t cs[48];         //!< Page 2 0x00..0x2F
         uint8_t u[48];          //!< Page 2 0x40..0x6F
+        uint8_t ctrl2;          //!< Register 0x08, to be restored after the write
     };
 
     using RegBlock = std::array<uint8_t, regCount>;
@@ -62,7 +67,9 @@ public:
         ~Client() =default;
     public:
         virtual void rxDone(RxBlock const &) =0;    //!< Receive sequence completed
-        virtual void txPrepare(TxBlock &) =0;        //!< Update transmit data if needed
+        /** Update transmit data if needed; returns true if there is new data.
+         * Otherwise the block is left alone or incomplete. */
+        virtual bool txPrepare(TxBlock &) =0;
         virtual void regPrepare(RegBlock &) =0;      //!< Provide register data to write
         virtual void regDone() {}                    //!< Register write sequence completed
     };
@@ -93,8 +100,9 @@ private:
 
     void request(uint8_t &pending, uint8_t bit, uint32_t &overrun);
     void startNext();       //!< Call with interrupts disabled or in interrupt context
+    void setTiming(uint32_t div, unsigned hold);    //!< SPI clock and chip select hold time of the next sequence
     void startRx(unsigned chip);
-    void startTx();
+    bool startTx(unsigned chip);    //!< Returns false if there is nothing to write
     void startReg(unsigned chip);
 
     using Desc = lpc865::Dma::Descriptor;
@@ -107,25 +115,25 @@ private:
     Op busy_ = none;            //!< Sequence in progress
     uint8_t busyChip_ = 0;
     uint8_t rxPending_ = 0;     //!< Bit per chip
-    uint8_t txPending_ = 0;     //!< Bit 0
+    uint8_t txPending_ = 0;     //!< Bit per chip
     uint8_t regPending_ = 0;    //!< Bit per chip
     uint8_t rxNext_ = 0;        //!< Round robin start for receive
 
     // SPI side buffers
     RxBlock rxBuf_;
     uint8_t dummy_;             //!< Sink for received bytes that aren't needed
-    TxBlock txBuf_[chips];
+    TxBlock txBuf_;
     RegBlock regBuf_;
 
     // TXDATCTL words: headers, constant data frames, last data frames
     uint32_t rxWords_[chips][15];
-    uint32_t txWords_[chips][12];
+    uint32_t txWords_[18];      // for chip 0, chip selects set in startTx()
     uint32_t regWords_[chips][3];
 
     // Descriptor chains (must be 16 byte aligned)
     alignas(16) Desc rxTxDesc_[3];      //!< Receive sequence, transmit side (patched per chip)
     alignas(16) Desc rxRxDesc_[4];      //!< Receive sequence, receive side
-    alignas(16) Desc txTxDesc_[chips * 5];  //!< Transmit sequence, all chips
+    alignas(16) Desc txTxDesc_[5];      //!< Transmit sequence, transmit side
     alignas(16) Desc txRxDesc_[1];
     alignas(16) Desc regTxDesc_[3];     //!< Register write (patched per chip)
     alignas(16) Desc regRxDesc_[1];

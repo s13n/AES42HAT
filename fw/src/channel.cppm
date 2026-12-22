@@ -71,7 +71,7 @@ public:
     void isr() override;
 
     void rxDone(SrcBus::RxBlock const &) override;
-    void txPrepare(SrcBus::TxBlock &) override;
+    bool txPrepare(SrcBus::TxBlock &) override;
     void regPrepare(SrcBus::RegBlock &) override;
     void regDone() override;
 

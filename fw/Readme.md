@@ -67,11 +67,12 @@ this purpose.
 
 SPI0 is shared by all four SRC4392, so the transfers compete for it:
 
-- **Transmit blocks** (trigger: BLS). The transmitters run synchronously, so one
-  trigger causes one combined operation that writes the C and U data of all four
-  channels, back to back, one chip after the other. Writing the same data to all
-  four chips at once (several chip selects asserted together) is kept as a
-  fallback, should time become short.
+- **Transmit blocks** (trigger: BLS). At each trigger, the C and U data of the
+  channels whose data has changed are written, one chip after the other. The
+  chip repeats its buffers by itself otherwise. The transfer from its UA to its
+  TA buffers is disabled during the write (TXBTD), so that no half written block
+  is sent. After a register write sequence, the data is written again, as the
+  chip only accepts it once it is configured.
 - **Receive blocks** (trigger: INT of the respective SRC4392). The receivers are
   independent, so there are four triggers that can occur at different times and
   rates. Each causes a read of the C and U data of that channel.
@@ -80,8 +81,7 @@ SPI0 is shared by all four SRC4392, so the transfers compete for it:
 Each trigger schedules its transfer, which waits until SPI0 is free. A transfer
 must complete before the next trigger of the same kind arrives, i.e. within one
 block period (192 frames: 4 ms at 48 kHz, 1 ms at 192 kHz). This avoids having
-to suspend the SRC4392's own buffer transfers (RXBTD, TXBTD). Should this turn
-out not to be achievable, the approach has to be reconsidered.
+to suspend the SRC4392's own buffer transfers on the receive side (RXBTD).
 
 The unit of scheduling is a *sequence*, not a single SPI transaction. Each
 SRC4392 has one page register (0x7F) for all purposes (page 0 control
@@ -124,21 +124,37 @@ The receive chain distributes the received bytes. RXIGNORE is set for header
 frames, so only data bytes arrive. Each sequence ends with a one-byte read,
 whose completion indicates that the SPI bus has really finished the sequence.
 
-Measured on the target (December 2026, SCK 30 MHz):
+#### SPI speed of the SRC4392's C and U buffers
 
-| Sequence | Duration |
-|---|---|
-| Receive block of one chip: page 1, read 0x00..0x6F (C, gap, U), page 0 | 43 µs |
-| Write of 4 registers: page 0, header, 4 data bytes | 4 µs |
+The SRC4392 is specified for SPI clocks up to 40 MHz, but its C and U buffers
+(pages 1 and 2) are slower. Accessed too fast, single bytes take the value of
+the following byte in the transfer. As left and right subchannel alternate in
+the buffers, this doesn't show while both carry the same data. Measured on all
+four chips at 48 kHz (2026-12-22), with known data in page 2, writes read back
+slowly over SWD:
 
-A receive block for all four chips thus takes about 175 µs; a transmit block for
-four chips is estimated at a similar figure. This leaves ample room within a
-block period, even at 192 kHz.
+| Access | Errors | No errors |
+|---|---|---|
+| Write, bytes within a transaction | 30 MHz (0.27 µs per byte) | 20 MHz (0.4 µs) and below |
+| Write, last byte of a transaction | chip select held for 0.25 µs or less after it | 0.3 µs or more |
+| Read | 30 and 20 MHz (0.4 µs per byte) | 15 MHz (0.53 µs) and below |
+
+The time for which the chip select is inactive between transactions doesn't
+matter. The values suggest that the chip accesses the buffers in time slots of
+about 0.33 µs, i.e. 64 times the frame rate, but other rates have not been
+measured. The firmware therefore uses 10 MHz and a hold time of 1.5 µs
+(DLY.POST_DELAY = 15) for writes, 7.5 MHz for reads, and 30 MHz for the control
+registers, which are not affected (module `srcbus`).
+
+From the number of bytes, a receive block (page 1, read 0x00..0x6F, page 0) takes
+about 0.14 ms per chip, a transmit block 0.1 ms. The receive blocks of all four
+chips thus fit into a block period even at 192 kHz (1 ms).
 
 Properties of the LPC865 SPI and DMA, as determined on the target, that the
 implementation relies on:
 
-- SPI0 and all four SRC4392 work error-free up to SCK = 30 MHz (60 MHz FRO / 2).
+- The registers of all four SRC4392 can be accessed error-free up to SCK = 30 MHz
+  (60 MHz FRO / 2); for the C and U buffers see above.
   At 60 MHz reads fail (the SRC4392 is specified up to 40 MHz).
 - A write to TXCTL also affects a frame still waiting in TXDAT. Control bits
   may thus only be changed through TXCTL after TXRDY indicates the previous frame
@@ -685,7 +701,7 @@ requests SPI sequences from the bus arbitration:
 
 - Reads are always served from the host side image. Fetching a value via SPI
   while the host waits would mean stretching the I2C clock for up to the
-  duration of a transmit sequence (some 175 µs). The I2C controller of the
+  duration of the pending SPI sequences (0.1 .. 0.6 ms). The I2C controller of the
   Pi 5 (in the RP1) handles clock stretching properly, but the BCM2835
   controller of older models doesn't. A partly populated board with one stereo
   channel may well be used with older models, so long clock stretching is

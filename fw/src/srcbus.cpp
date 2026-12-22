@@ -57,6 +57,22 @@ uint32_t xfer(unsigned count, unsigned width, bool srcinc, bool dstinc, bool las
 
 constexpr unsigned w8 = 0, w32 = 2;
 
+constexpr uint8_t txbtd = 0x08;     // register 0x08: UA-to-TA buffer transfer disable
+
+// SPI clock dividers (minus 1) from the 60 MHz FRO. The SRC4392 is specified up
+// to 40 MHz, but its C and U buffers (pages 1 and 2) don't keep up with that:
+// single bytes get the value of the next one (see the firmware Readme).
+constexpr uint32_t divReg = 1;      // 30 MHz: control registers
+constexpr uint32_t divRx = 7;       // 7.5 MHz: buffer reads (error-free up to 15 MHz at 48 kHz)
+constexpr uint32_t divTx = 5;       // 10 MHz: buffer writes (error-free up to 20 MHz at 48 kHz)
+
+// Hold time of the chip select after the last byte (DLY.POST_DELAY), in SPI
+// clocks. Buffer writes need it, else the last byte is lost: 0.3 us at 48 kHz.
+constexpr unsigned holdDefault = 1;
+constexpr unsigned holdTx = 15;     // 1.5 us
+
+constexpr uint32_t sselMask = 0xF0000;  // TXDATCTL: TXSSEL0_N..TXSSEL3_N
+
 } // namespace
 
 SrcBus::SrcBus(lpc8::SPI::Intgr const &in, lpc865::Dma &dma)
@@ -64,8 +80,8 @@ SrcBus::SrcBus(lpc8::SPI::Intgr const &in, lpc865::Dma &dma)
     , dma_{dma}
 {
     auto &hw = *in_.registers;
-    hw.DIV.set(1);      // divide by 2: 30 MHz SCK from the 60 MHz FRO (SRC4392 max. 40 MHz)
-    hw.DLY = DLY{ .PRE_DELAY = 1, .POST_DELAY = 1 };
+    hw.DIV.set(divReg);
+    hw.DLY = DLY{ .PRE_DELAY = 1, .POST_DELAY = holdDefault };
     hw.TXCTL = TXCTL{ .TXSSEL0_N = 1, .TXSSEL1_N = 1, .TXSSEL2_N = 1, .TXSSEL3_N = 1, .LEN = 7 };
     hw.CFG = CFG{ .ENABLE = 1, .MASTER = 1 };
 
@@ -94,31 +110,6 @@ SrcBus::SrcBus(lpc8::SPI::Intgr const &in, lpc865::Dma &dma)
         rw[13] = frame(c, 0x00, true);          // don't care
         rw[14] = frame(c, 0x00, false, true);   // page 0, received
 
-        // Transmit block: page 2, write 0x00..0x2F, write 0x40..0x6F, page 0.
-        // The data bytes in between are taken from txBuf_ as plain bytes; they
-        // inherit the control bits from the preceding TXDATCTL write.
-        auto &tw = txWords_[c];
-        bool lastChip = c == chips - 1;
-        tw[0] = frame(c, 0x7F, true);           // write page register
-        tw[1] = frame(c, 0x00, true);           // don't care
-        tw[2] = frame(c, 0x02, true, true);     // page 2
-        tw[3] = frame(c, 0x00, true);           // write to 0x00
-        tw[4] = frame(c, 0x00, true);           // don't care
-        tw[5] = frame(c, 0x00, true, true);     // cs[47], set in startTx()
-        tw[6] = frame(c, 0x40, true);           // write to 0x40
-        tw[7] = frame(c, 0x00, true);           // don't care
-        tw[8] = frame(c, 0x00, true, true);     // u[47], set in startTx()
-        tw[9] = frame(c, 0x7F, true);           // write page register
-        tw[10] = frame(c, 0x00, true);          // don't care
-        tw[11] = frame(c, 0x00, !lastChip, true);   // page 0; received after the last chip
-        Desc *d = &txTxDesc_[5 * c];
-        d[0] = { xfer(5, w32, true, false, false), addr(&tw[4]), txdatctl, addr(&d[1]) };
-        d[1] = { xfer(47, w8, true, false, false), addr(&txBuf_[c].cs[46]), txdat, addr(&d[2]) };
-        d[2] = { xfer(3, w32, true, false, false), addr(&tw[7]), txdatctl, addr(&d[3]) };
-        d[3] = { xfer(47, w8, true, false, false), addr(&txBuf_[c].u[46]), txdat, addr(&d[4]) };
-        d[4] = { xfer(4, w32, true, false, lastChip), addr(&tw[11]), txdatctl,
-                 lastChip ? 0u : addr(&d[5]) };
-
         // Register write: write 0x01..0x33.
         auto &gw = regWords_[c];
         gw[0] = frame(c, 0x01, true);           // write to 0x01
@@ -136,6 +127,36 @@ SrcBus::SrcBus(lpc8::SPI::Intgr const &in, lpc865::Dma &dma)
     rxTxDesc_[1] = { xfer(111, w32, false, false, false), 0, txdatctl, addr(&rxTxDesc_[2]) };
     rxTxDesc_[2] = { xfer(4, w32, true, false, true), 0, txdatctl, 0 };
 
+    // Transmit block: TXBTD on, page 2, write 0x00..0x2F, write 0x40..0x6F,
+    // page 0, TXBTD as before. TXBTD keeps the chip from transferring half
+    // written buffers. Chip selects, ctrl2 and last bytes are set in startTx().
+    // The data bytes in between are taken from txBuf_ as plain bytes; they
+    // inherit the control bits from the preceding TXDATCTL write.
+    auto &tw = txWords_;
+    tw[0] = frame(0, 0x08, true);           // write to 0x08
+    tw[1] = frame(0, 0x00, true);           // don't care
+    tw[2] = frame(0, 0x00, true, true);     // ctrl2 | TXBTD
+    tw[3] = frame(0, 0x7F, true);           // write page register
+    tw[4] = frame(0, 0x00, true);           // don't care
+    tw[5] = frame(0, 0x02, true, true);     // page 2
+    tw[6] = frame(0, 0x00, true);           // write to 0x00
+    tw[7] = frame(0, 0x00, true);           // don't care
+    tw[8] = frame(0, 0x00, true, true);     // cs[47]
+    tw[9] = frame(0, 0x40, true);           // write to 0x40
+    tw[10] = frame(0, 0x00, true);          // don't care
+    tw[11] = frame(0, 0x00, true, true);    // u[47]
+    tw[12] = frame(0, 0x7F, true);          // write page register
+    tw[13] = frame(0, 0x00, true);          // don't care
+    tw[14] = frame(0, 0x00, true, true);    // page 0
+    tw[15] = frame(0, 0x08, true);          // write to 0x08
+    tw[16] = frame(0, 0x00, true);          // don't care
+    tw[17] = frame(0, 0x00, false, true);   // ctrl2, received
+    auto &d = txTxDesc_;
+    d[0] = { xfer(8, w32, true, false, false), addr(&tw[7]), txdatctl, addr(&d[1]) };
+    d[1] = { xfer(47, w8, true, false, false), addr(&txBuf_.cs[46]), txdat, addr(&d[2]) };
+    d[2] = { xfer(3, w32, true, false, false), addr(&tw[10]), txdatctl, addr(&d[3]) };
+    d[3] = { xfer(47, w8, true, false, false), addr(&txBuf_.u[46]), txdat, addr(&d[4]) };
+    d[4] = { xfer(7, w32, true, false, true), addr(&tw[17]), txdatctl, 0 };
     txRxDesc_[0] = { xfer(1, w8, false, false, true, true), rxdat, addr(&dummy_), 0 };
 
     regTxDesc_[0] = { xfer(2, w32, true, false, false), 0, txdatctl, addr(&regTxDesc_[1]) };
@@ -161,7 +182,7 @@ void SrcBus::requestRx(unsigned chip) {
 }
 
 void SrcBus::requestTx() {
-    request(txPending_, 1, stats_.txOverrun);
+    request(txPending_, (1u << chips) - 1, stats_.txOverrun);
 }
 
 void SrcBus::requestRegWrite(unsigned chip) {
@@ -172,10 +193,11 @@ void SrcBus::requestRegWrite(unsigned chip) {
 void SrcBus::startNext() {
     if (busy_ != none)
         return;
-    if (txPending_) {
-        txPending_ = 0;
-        startTx();
-        return;
+    while (txPending_) {
+        unsigned c = std::countr_zero(txPending_);
+        txPending_ &= ~(1u << c);
+        if (startTx(c))
+            return;
     }
     if (rxPending_) {
         for (unsigned i = 0; i < chips; ++i) {
@@ -195,9 +217,17 @@ void SrcBus::startNext() {
     }
 }
 
+void SrcBus::setTiming(uint32_t div, unsigned hold) {
+    while (!in_.registers->STAT.get().MSTIDLE)
+        ;                           // end of the previous sequence's last frame
+    in_.registers->DIV.set(div);
+    in_.registers->DLY = DLY{ .PRE_DELAY = 1, .POST_DELAY = hold };
+}
+
 void SrcBus::startRx(unsigned chip) {
     busy_ = rx;
     busyChip_ = chip;
+    setTiming(divRx, holdDefault);
     auto &rw = rxWords_[chip];
     rxTxDesc_[0].src = addr(&rw[9]);
     rxTxDesc_[1].src = addr(&rw[10]);
@@ -206,23 +236,30 @@ void SrcBus::startRx(unsigned chip) {
     dma_.startChain(in_.tx_req, rxTxDesc_[0], false);
 }
 
-void SrcBus::startTx() {
+bool SrcBus::startTx(unsigned chip) {
+    auto cl = clients_[chip];
+    if (!cl || !cl->txPrepare(txBuf_))
+        return false;
     busy_ = tx;
-    for (unsigned c = 0; c < chips; ++c) {
-        auto &buf = txBuf_[c];
-        if (auto cl = clients_[c])
-            cl->txPrepare(buf);
-        auto &tw = txWords_[c];
-        tw[5] = (tw[5] & ~0xFFFFu) | buf.cs[47];
-        tw[8] = (tw[8] & ~0xFFFFu) | buf.u[47];
-    }
+    busyChip_ = chip;
+    uint32_t const ssel = sselMask & ~(0x10000u << chip);
+    auto &tw = txWords_;
+    for (auto &w : tw)
+        w = (w & ~sselMask) | ssel;
+    tw[2] = (tw[2] & ~0xFFFFu) | txBuf_.ctrl2 | txbtd;
+    tw[8] = (tw[8] & ~0xFFFFu) | txBuf_.cs[47];
+    tw[11] = (tw[11] & ~0xFFFFu) | txBuf_.u[47];
+    tw[17] = (tw[17] & ~0xFFFFu) | txBuf_.ctrl2;
+    setTiming(divTx, holdTx);
     dma_.startChain(in_.rx_req, txRxDesc_[0], true);
     dma_.startChain(in_.tx_req, txTxDesc_[0], false);
+    return true;
 }
 
 void SrcBus::startReg(unsigned chip) {
     busy_ = reg;
     busyChip_ = chip;
+    setTiming(divReg, holdDefault);
     if (auto cl = clients_[chip])
         cl->regPrepare(regBuf_);
     auto &gw = regWords_[chip];
