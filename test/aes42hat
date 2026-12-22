@@ -131,23 +131,27 @@ class Bus:
     def transfer(self, addr, write=b"", read=0):
         """One I2C transfer: optional write, then optional read after a
         repeated start. Returns the bytes read."""
+        return self.combined(addr, *([write] if write else []), *([read] if read else []))
+
+    def combined(self, addr, *parts):
+        """One I2C transfer of several parts, joined by repeated starts, so
+        that nobody else gets in between: bytes are written, a number is the
+        count of bytes to read. Returns the bytes of the (only) read."""
         msgs = []
-        bufs = []
-        if write:
-            wb = (ctypes.c_uint8 * len(write))(*write)
-            bufs.append(wb)
-            msgs.append(_Msg(addr, 0, len(write), wb))
-        if read:
-            rb = (ctypes.c_uint8 * read)()
-            bufs.append(rb)
-            msgs.append(_Msg(addr, I2C_M_RD, read, rb))
+        rb = None
+        for part in parts:
+            if isinstance(part, int):
+                rb = (ctypes.c_uint8 * part)()
+                msgs.append(_Msg(addr, I2C_M_RD, part, rb))
+            else:
+                msgs.append(_Msg(addr, 0, len(part), (ctypes.c_uint8 * len(part))(*part)))
         arr = (_Msg * len(msgs))(*msgs)
         data = _RdWr(arr, len(msgs))
         try:
             fcntl.ioctl(self.fd, I2C_RDWR, data)
         except OSError as e:
             raise Error(f"I2C transfer to 0x{addr:02X} failed: {e.strerror}")
-        return bytes(bufs[-1]) if read else b""
+        return bytes(rb) if rb is not None else b""
 
     # register access with a register address byte
     def read_regs(self, addr, reg, n):
@@ -175,26 +179,17 @@ class Hat:
     def ack(self, values):
         self.bus.transfer(ADDR_SVCREQ, bytes(values))
 
-    # SRC4392 passthrough; the MSB of the register address is the INC bit
+    # SRC4392 passthrough; the MSB of the register address is the INC bit.
+    # Page selection, access and return to page 0 in one transfer: the driver
+    # uses the same page register, and the controller doesn't update the data
+    # during a transfer.
     def src_read(self, ch, reg, n=1, page=0):
-        addr = ADDR_CHANNEL + ch
-        # always select the page: someone else (the driver) may have left another one
-        self.bus.write_regs(addr, 0x7F, [page])
-        try:
-            # one transfer, so the controller doesn't update the data meanwhile
-            return self.bus.read_regs(addr, 0x80 | reg, n)
-        finally:
-            if page:
-                self.bus.write_regs(addr, 0x7F, [0])
+        return self.bus.combined(ADDR_CHANNEL + ch, bytes([0x7F, page]), bytes([0x80 | reg]), n,
+                                 bytes([0x7F, 0]))
 
     def src_write(self, ch, reg, values, page=0):
-        addr = ADDR_CHANNEL + ch
-        self.bus.write_regs(addr, 0x7F, [page])
-        try:
-            self.bus.write_regs(addr, 0x80 | reg, values)
-        finally:
-            if page:
-                self.bus.write_regs(addr, 0x7F, [0])
+        self.bus.combined(ADDR_CHANNEL + ch, bytes([0x7F, page]), bytes([0x80 | reg, *values]),
+                          bytes([0x7F, 0]))
 
 
 # --------------------------------------------------------------------------

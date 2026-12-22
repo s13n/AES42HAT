@@ -242,7 +242,8 @@ belongs in the plugin.
   bring the card back (garbled "CODEC DAI ... not determined") or oopsed in
   `snd_soc_find_dai()`, which blocks ASoC until a reboot (both 2026-12-22).
   `sudo ./reload-module.sh` unbinds the card first and binds it again
-  afterwards (not tried yet; a reboot is the safe alternative). Unbinding and binding the codec alone (as `aes42hat flash`
+  afterwards (used successfully
+  2026-12-22). Phantom power is interrupted meanwhile. Unbinding and binding the codec alone (as `aes42hat flash`
   does) is unaffected.
 - The word length in the transmitted channel status for 16-bit playback is
   untested (PipeWire opens the device with 32 bits).

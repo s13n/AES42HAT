@@ -5,7 +5,8 @@
 # module. Unloading the module while the card is bound leaves that pointer
 # dangling, and loading the new module then oopses in snd_soc_find_dai()
 # (seen 2026-12-22). So the card is unbound first and bound again afterwards,
-# when it reads the names afresh. Needs root. Not tried yet (2026-12-22).
+# when it reads the names afresh. Needs root. Phantom power is
+# interrupted meanwhile.
 set -e
 CARD=/sys/bus/platform/drivers/asoc-simple-card
 CODEC=/sys/bus/i2c/drivers/aes42hat

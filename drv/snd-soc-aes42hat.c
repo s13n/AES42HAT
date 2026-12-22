@@ -303,20 +303,18 @@ static int ctl_channel_receiving(struct aes42hat *hat, int channel)
 /* RXCKR of the channel's receiver: PLL2 output in multiples of the received rate. */
 static int src_rxckr_mult(struct aes42hat *hat, int channel)
 {
-	u8 page[2] = { 0x7f, 0x00 }, reg = SRC_RXSTAT1, val;
-	struct i2c_msg sel = { .addr = SRC_ADDR(channel), .len = 2, .buf = page };
-	struct i2c_msg msgs[2] = {
+	u8 page[2] = { SRC_PAGE, 0 }, reg = SRC_RXSTAT1, val;
+	struct i2c_msg msgs[] = {	/* one transfer, see src_cs_read() */
+		{ .addr = SRC_ADDR(channel), .len = sizeof(page), .buf = page },
 		{ .addr = SRC_ADDR(channel), .len = 1, .buf = &reg },
 		{ .addr = SRC_ADDR(channel), .flags = I2C_M_RD, .len = 1, .buf = &val },
 	};
 	int ret;
 
-	ret = i2c_transfer(hat->ctl->adapter, &sel, 1);
-	if (ret == 1)
-		ret = i2c_transfer(hat->ctl->adapter, msgs, 2);
+	ret = i2c_transfer(hat->ctl->adapter, msgs, ARRAY_SIZE(msgs));
 	if (ret < 0)
 		return ret;
-	if (ret != 2)
+	if (ret != ARRAY_SIZE(msgs))
 		return -EIO;
 	switch (val & 0x03) {	/* data sheet, register 0x13 */
 	case 1: return 128;
@@ -867,35 +865,26 @@ static int aes42hat_vphantom_get(struct snd_kcontrol *kcontrol, struct snd_ctl_e
  * tables 5..8). ALSA's IEC958 status has the first transmitted bit in bit 0.
  */
 /*
- * Back to page 0 (control registers) after a channel status access, the page
- * others (the test tools) assume.
+ * Page selection, access and return to page 0 (control registers) go into one
+ * I2C transfer with repeated starts: tools use the same page register.
  */
-static void src_page0(struct aes42hat *hat, int ch)
-{
-	u8 sel[2] = { SRC_PAGE, 0 };
-	struct i2c_msg m = { .addr = SRC_ADDR(ch), .len = 2, .buf = sel };
-
-	i2c_transfer(hat->ctl->adapter, &m, 1);
-}
-
 /* Channel status of one subchannel (0 left, 1 right) of page 1 or 2. */
 static int src_cs_read(struct aes42hat *hat, int ch, u8 page, int sub, u8 *status)
 {
-	u8 sel[2] = { SRC_PAGE, page }, reg = SRC_INC | 0x00, buf[48];
-	struct i2c_msg m0 = { .addr = SRC_ADDR(ch), .len = 2, .buf = sel };
-	struct i2c_msg m1[2] = {
+	u8 sel[2] = { SRC_PAGE, page }, page0[2] = { SRC_PAGE, 0 };
+	u8 reg = SRC_INC | 0x00, buf[48];
+	struct i2c_msg m[] = {
+		{ .addr = SRC_ADDR(ch), .len = sizeof(sel), .buf = sel },
 		{ .addr = SRC_ADDR(ch), .len = 1, .buf = &reg },
 		{ .addr = SRC_ADDR(ch), .flags = I2C_M_RD, .len = sizeof(buf), .buf = buf },
+		{ .addr = SRC_ADDR(ch), .len = sizeof(page0), .buf = page0 },
 	};
 	int ret, i;
 
-	ret = i2c_transfer(hat->ctl->adapter, &m0, 1);
-	if (ret == 1)
-		ret = i2c_transfer(hat->ctl->adapter, m1, 2);
-	src_page0(hat, ch);
+	ret = i2c_transfer(hat->ctl->adapter, m, ARRAY_SIZE(m));
 	if (ret < 0)
 		return ret;
-	if (ret != 2)
+	if (ret != ARRAY_SIZE(m))
 		return -EIO;
 	for (i = 0; i < 24; i++)
 		status[i] = bitrev8(buf[2 * i + sub]);
@@ -905,9 +894,12 @@ static int src_cs_read(struct aes42hat *hat, int ch, u8 page, int sub, u8 *statu
 /* Transmit channel status, left and right subchannel. */
 static int src_cs_write(struct aes42hat *hat, int ch, const u8 *left, const u8 *right)
 {
-	u8 sel[2] = { SRC_PAGE, 2 }, buf[1 + 48];
-	struct i2c_msg m0 = { .addr = SRC_ADDR(ch), .len = 2, .buf = sel };
-	struct i2c_msg m1 = { .addr = SRC_ADDR(ch), .len = sizeof(buf), .buf = buf };
+	u8 sel[2] = { SRC_PAGE, 2 }, page0[2] = { SRC_PAGE, 0 }, buf[1 + 48];
+	struct i2c_msg m[] = {
+		{ .addr = SRC_ADDR(ch), .len = sizeof(sel), .buf = sel },
+		{ .addr = SRC_ADDR(ch), .len = sizeof(buf), .buf = buf },
+		{ .addr = SRC_ADDR(ch), .len = sizeof(page0), .buf = page0 },
+	};
 	int ret, i;
 
 	buf[0] = SRC_INC | 0x00;
@@ -915,13 +907,10 @@ static int src_cs_write(struct aes42hat *hat, int ch, const u8 *left, const u8 *
 		buf[1 + 2 * i] = bitrev8(left[i]);
 		buf[2 + 2 * i] = bitrev8(right[i]);
 	}
-	ret = i2c_transfer(hat->ctl->adapter, &m0, 1);
-	if (ret == 1)
-		ret = i2c_transfer(hat->ctl->adapter, &m1, 1);
-	src_page0(hat, ch);
+	ret = i2c_transfer(hat->ctl->adapter, m, ARRAY_SIZE(m));
 	if (ret < 0)
 		return ret;
-	return ret == 1 ? 0 : -EIO;
+	return ret == ARRAY_SIZE(m) ? 0 : -EIO;
 }
 
 /* AES3-2 byte 4 bits 3..6: sampling frequency (byte 4 of ALSA's status) */
