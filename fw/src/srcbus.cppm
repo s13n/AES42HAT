@@ -27,8 +27,8 @@ import lpc8.SPI;
  *   client has new data.
  * - Register write of one chip: page 0 registers 0x01..0x33.
  *
- * Pages 1 and 2 are accessed at a lower SPI clock than the registers: the chip
- * mixes up bytes there when accessed fast.
+ * Page 2 is written at a lower SPI clock than used otherwise: the chip mixes up
+ * bytes there when written fast.
  *
  * Every sequence leaves the chip on page 0. Requests may come from interrupt
  * handlers and from thread context; the next pending sequence is started when
@@ -57,6 +57,7 @@ public:
         uint8_t cs[48];         //!< Page 2 0x00..0x2F
         uint8_t u[48];          //!< Page 2 0x40..0x6F
         uint8_t ctrl2;          //!< Register 0x08, to be restored after the write
+        bool singleRate;        //!< Transmitter at single rate: lower SPI clock
     };
 
     using RegBlock = std::array<uint8_t, regCount>;

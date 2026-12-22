@@ -271,7 +271,9 @@ void Channel::rxDone(SrcBus::RxBlock const &blk) {
 }
 
 bool Channel::txPrepare(SrcBus::TxBlock &blk) {
-    blk.ctrl2 = uint8_t(src_.regs()[0x08 - 1]);
+    auto regs = src_.regs();
+    blk.ctrl2 = uint8_t(regs[0x08 - 1]);
+    blk.singleRate = (uint8_t(regs[0x07 - 1]) & 0x60) == 0x60;  // TXDIV = 512
     if (!txDirty_ || suspended_)
         return false;
     txDirty_ = false;

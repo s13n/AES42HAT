@@ -60,16 +60,17 @@ constexpr unsigned w8 = 0, w32 = 2;
 constexpr uint8_t txbtd = 0x08;     // register 0x08: UA-to-TA buffer transfer disable
 
 // SPI clock dividers (minus 1) from the 60 MHz FRO. The SRC4392 is specified up
-// to 40 MHz, but its C and U buffers (pages 1 and 2) don't keep up with that:
-// single bytes get the value of the next one (see the firmware Readme).
-constexpr uint32_t divReg = 1;      // 30 MHz: control registers
-constexpr uint32_t divRx = 7;       // 7.5 MHz: buffer reads (a byte per 2/64 frame at most: 8 MHz at 32 kHz)
-constexpr uint32_t divTx = 5;       // 10 MHz: buffer writes (a byte per 1/64 frame at most: 16 MHz at 32 kHz)
+// to 40 MHz, but its transmit C and U buffers (page 2) take only one byte per
+// 1/64 frame, 16 MHz at 32 kHz (see the firmware Readme).
+constexpr uint32_t divFast = 1;         // 30 MHz: control registers, receive buffers
+constexpr uint32_t divTxSingle = 5;     // 10 MHz: transmit buffers, single rate
+constexpr uint32_t divTxHigh = 3;       // 15 MHz: transmit buffers, double and quad rate
 
 // Hold time of the chip select after the last byte (DLY.POST_DELAY), in SPI
-// clocks. Buffer writes need it, else the last byte is lost: 0.3 us at 48 kHz.
+// clocks. Writes to the transmit buffers need up to 1/64 frame, 0.5 us at
+// 32 kHz, else the last byte is lost.
 constexpr unsigned holdDefault = 1;
-constexpr unsigned holdTx = 15;     // 1.5 us
+constexpr unsigned holdTx = 15;         // 1.5 us or 1 us
 
 constexpr uint32_t sselMask = 0xF0000;  // TXDATCTL: TXSSEL0_N..TXSSEL3_N
 
@@ -80,7 +81,7 @@ SrcBus::SrcBus(lpc8::SPI::Intgr const &in, lpc865::Dma &dma)
     , dma_{dma}
 {
     auto &hw = *in_.registers;
-    hw.DIV.set(divReg);
+    hw.DIV.set(divFast);
     hw.DLY = DLY{ .PRE_DELAY = 1, .POST_DELAY = holdDefault };
     hw.TXCTL = TXCTL{ .TXSSEL0_N = 1, .TXSSEL1_N = 1, .TXSSEL2_N = 1, .TXSSEL3_N = 1, .LEN = 7 };
     hw.CFG = CFG{ .ENABLE = 1, .MASTER = 1 };
@@ -227,7 +228,7 @@ void SrcBus::setTiming(uint32_t div, unsigned hold) {
 void SrcBus::startRx(unsigned chip) {
     busy_ = rx;
     busyChip_ = chip;
-    setTiming(divRx, holdDefault);
+    setTiming(divFast, holdDefault);
     auto &rw = rxWords_[chip];
     rxTxDesc_[0].src = addr(&rw[9]);
     rxTxDesc_[1].src = addr(&rw[10]);
@@ -250,7 +251,7 @@ bool SrcBus::startTx(unsigned chip) {
     tw[8] = (tw[8] & ~0xFFFFu) | txBuf_.cs[47];
     tw[11] = (tw[11] & ~0xFFFFu) | txBuf_.u[47];
     tw[17] = (tw[17] & ~0xFFFFu) | txBuf_.ctrl2;
-    setTiming(divTx, holdTx);
+    setTiming(txBuf_.singleRate ? divTxSingle : divTxHigh, holdTx);
     dma_.startChain(in_.rx_req, txRxDesc_[0], true);
     dma_.startChain(in_.tx_req, txTxDesc_[0], false);
     return true;
@@ -259,7 +260,7 @@ bool SrcBus::startTx(unsigned chip) {
 void SrcBus::startReg(unsigned chip) {
     busy_ = reg;
     busyChip_ = chip;
-    setTiming(divReg, holdDefault);
+    setTiming(divFast, holdDefault);
     if (auto cl = clients_[chip])
         cl->regPrepare(regBuf_);
     auto &gw = regWords_[chip];

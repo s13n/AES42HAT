@@ -124,20 +124,20 @@ The receive chain distributes the received bytes. RXIGNORE is set for header
 frames, so only data bytes arrive. Each sequence ends with a one-byte read,
 whose completion indicates that the SPI bus has really finished the sequence.
 
-#### SPI speed of the SRC4392's C and U buffers
+#### SPI speed of the SRC4392's transmit buffers
 
-The SRC4392 is specified for SPI clocks up to 40 MHz, but its C and U buffers
-(pages 1 and 2) are slower. Written too fast, single bytes take the value of the
-following byte in the transfer; read too fast, that of the previous one. As left and right subchannel alternate in
+The SRC4392 is specified for SPI clocks up to 40 MHz, but its transmit C and U
+buffers (page 2) are slower. Written too fast, single bytes take the value of
+the following byte in the transfer. As left and right subchannel alternate in
 the buffers, this doesn't show while both carry the same data.
 
-The limit follows the frame rate: the chip apparently accesses the buffers in
+The limit follows the frame rate: the chip apparently accesses these buffers in
 time slots of 1/64 frame, i.e. one period of BCK. Bytes must not arrive faster
 than that, and the chip select must stay asserted for up to one slot after the
 last byte of a write, else that byte is lost. The time for which the chip select
 is inactive between two transactions with the same chip doesn't matter. Measured
-on all four chips (2026-12-22), writing known data to page 2 and reading it back
-slowly over SWD:
+on all four chips (2026-12-22), writing known data and reading it back slowly
+over SWD:
 
 | Frame rate | 1/64 frame | Hold time after the last byte: errors / none | Time per byte: errors / none |
 |---|---|---|---|
@@ -146,39 +146,29 @@ slowly over SWD:
 | 96 kHz | 0.16 µs | 0.07 / 0.13 µs | none at 0.27 µs |
 | 192 kHz | 0.08 µs | none at 0.07 µs | none at 0.27 µs |
 
-Reads need nearly two slots per byte, else a byte isn't fetched in time and the
-previous one is read again (200 reads each, on page 2; the
-receive buffers of page 1 may follow the frame rate of the received signal,
-which is untested):
+The firmware therefore writes page 2 at 10 MHz (0.8 µs per byte) at single rate
+and at 15 MHz (0.53 µs) at double and quad rate, and holds the chip select for 15
+SPI clocks (DLY.POST_DELAY) after the last byte.
 
-| Frame rate | 2/64 frame | Time per byte: errors / none |
-|---|---|---|
-| 32 kHz | 0.98 µs | 0.80 µs (10 MHz) / 0.93 µs (8.6 MHz) |
-| 44.1 kHz | 0.71 µs | 0.53 µs (15 MHz) / 0.67 µs (12 MHz) |
-| 48 kHz | 0.65 µs | 0.53 µs (15 MHz) / 0.67 µs (12 MHz) |
-| 96 kHz | 0.33 µs | none at 0.40 µs (20 MHz) |
+The control registers and the receive buffers (page 1) are not affected. They are
+accessed at 30 MHz. Verified for page 1 with a CMD 42 (48 kHz) at local rates of
+32, 48, 96 and 192 kHz; other input rates have not been tested.
 
-The first byte of a read is the most critical one: with 1.64 slots per byte, it
-is the only one that fails (33 of 400 reads), at 1.51 slots nearly so (79 of 84
-errors); only from there on down, the other bytes fail in numbers as well.
+The firmware doesn't read page 2. Should that be needed: reads need nearly two
+slots per byte, otherwise the previous byte is read again. The first byte is the
+most critical one. Starting at 0x7F and discarding that byte helps, as the
+address wraps to 0x00 (undocumented); about 1.6 slots per byte are enough then.
 
-Gaps between the bytes (EOF and DLY.FRAME_DELAY) at 30 MHz instead of
-a lower clock left a few errors at 32 kHz, for unknown reasons.
-
-The firmware uses 10 MHz (0.8 µs per byte) and a hold time of 1.5 µs
-(DLY.POST_DELAY = 15) for writes, 7.5 MHz (1.07 µs per byte) for reads, and 30 MHz for the control
-registers, which are not affected (module `srcbus`). Verified without errors at
-32, 48 and 192 kHz.
-
-From the number of bytes, a receive block (page 1, read 0x00..0x6F, page 0) takes
-about 0.14 ms per chip, a transmit block 0.1 ms. The receive blocks of all four
-chips thus fit into a block period even at 192 kHz (1 ms).
+From the number of bytes, a transmit block takes about 0.1 ms per chip at single
+rate and 0.08 ms above. A receive block takes 43 µs (measured). At 192 kHz with all
+inputs at 216 kHz, receiving takes about 20 % of the time, and all four transmit
+blocks fit into a block period in addition.
 
 Properties of the LPC865 SPI and DMA, as determined on the target, that the
 implementation relies on:
 
 - The registers of all four SRC4392 can be accessed error-free up to SCK = 30 MHz
-  (60 MHz FRO / 2); for the C and U buffers see above.
+  (60 MHz FRO / 2); for the transmit C and U buffers see above.
   At 60 MHz reads fail (the SRC4392 is specified up to 40 MHz).
 - A write to TXCTL also affects a frame still waiting in TXDAT. Control bits
   may thus only be changed through TXCTL after TXRDY indicates the previous frame
