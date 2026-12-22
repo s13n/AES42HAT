@@ -4,7 +4,8 @@
 
 Command line access to the AES42HAT control processor from the Pi, via I2C
 (addresses 0x70..0x75, see `fw/Readme.md`, "I2C register maps"). Needs only
-Python 3 and access to `/dev/i2c-1` (group `i2c`); no extra packages.
+Python 3 and access to `/dev/i2c-1` (group `i2c`); no extra packages. The
+firmware update (`flash`) uses the UART and GPIOs instead, see below.
 
 ```
 aes42hat [-b BUS] [-j] [-v] COMMAND ...
@@ -25,6 +26,7 @@ Reading commands (`phase`, `measure`, `reg`, `lock --status`, ...) are fine.
 
 | Command | Function |
 |---------|----------|
+| `flash [ELF] [--verify] [--check] [--port PORT] [--baud BAUD] [--debug]` | Program the controller firmware through the UART ISP of the boot ROM, see below; `--verify` only compares the flash with the ELF file (CRC), `--check` only reads the part ID |
 | `version` | Firmware version |
 | `rate [FACTOR]` | Show or set the transmit rate factor: `0`/`off` (WCLK off), `1`/`single`, `2`/`double`, `3`/`quad`; WCLK runs at the base rate |
 | `rclk [SOURCE] [-d DIV]` | Show or select the source of `RCLK`: `off`, `A`..`D` (`RXCKO` of the channel, divided by DIV = 1, 2, 4, 8) or `wck` (wordclock input, `~WIEN` on GPIO5 via `pinctrl`/sudo); switches in a safe order, see fw/Readme.md "RCLK source" |
@@ -46,6 +48,29 @@ Reading commands (`phase`, `measure`, `reg`, `lock --status`, ...) are fine.
 | `cs CH [--tx] [-l\|-r] [--raw] [-w BYTE... [-o OFFSET]]` | Read channel status (decoded, or hex with `--raw`), or write transmit channel status |
 | `u CH [-t SEC] [--once] [-p PAGE] [--raw] [--tx] [-l\|-r] [-w BYTE... [-o OFFSET]]` | Read the AES42 status pages from the user data (decoded, or hex with `--raw`), or write transmit user data |
 | `reg CH REG [VALUE...] [-n COUNT] [-p PAGE]` | Read or write SRC4392 registers (passthrough) |
+
+### Firmware update (`flash`)
+
+`aes42hat flash` programs the ELF file (default `fw/build/src/Release/aes42hat`)
+without a debug probe, through the ROM bootloader of the LPC865 (UM11607
+chapter 4; module `lpcisp.py`):
+
+- If the kernel driver is bound (`/sys/bus/i2c/drivers/aes42hat/1-0074`), it
+  is unbound first and bound again at the end, also after an error; this
+  needs `sudo` without password prompt (`sudo -n`). The sound card goes away
+  in the meantime.
+- GPIO7 (ISP entry, open drain) and GPIO12 (reset) through the GPIO character
+  device (group `plugdev`), the ISP dialogue on `/dev/ttyAMA0` (group
+  `dialout`) at 115200 baud.
+- Like J-Link, it takes the allocated sections with contents; gaps stay 0xFF.
+  It enters the vector table checksum (word 7, without which the boot ROM
+  doesn't start the code) and refuses images with a CRP or NO_ISP pattern at
+  0x2FC.
+- It erases the sectors covered by the image and programs them with sector 0
+  last, so that an interrupted run leaves no image the boot ROM would start:
+  the controller then stays in the bootloader, and `flash` can be repeated.
+  Every sector is compared after programming, the whole image by CRC at the
+  end. About 3.5 s for 29 KB.
 
 Service request items (`ack`, `mask`): `all`, `restarted`, a channel (all its
 bits), `A:cs`, `B:cs,u,phantom`, or `BYTE=VALUE` with BYTE one of global, error,

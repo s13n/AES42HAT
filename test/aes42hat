@@ -19,6 +19,7 @@ from fractions import Fraction
 
 import aes3cs
 import aes42ud
+import lpcisp
 
 # I2C target addresses
 ADDR_CHANNEL = 0x70     # 0x70..0x73: SRC4392 passthrough of channel A..D
@@ -1173,6 +1174,89 @@ def cmd_lock(hat, args):
     emit(args, obj, lines)
 
 
+# --------------------------------------------------------------------------
+# firmware update through the UART ISP of the boot ROM
+
+DEFAULT_ELF = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                            "..", "fw", "build", "src", "Release", "aes42hat"))
+DRIVER_DIR = "/sys/bus/i2c/drivers/aes42hat"
+
+
+def sysfs_write(path, value):
+    """Write to a sysfs file, via sudo -n tee unless running as root."""
+    import subprocess
+    if os.geteuid() == 0:
+        with open(path, "w") as f:
+            f.write(value)
+        return
+    r = subprocess.run(["sudo", "-n", "tee", path], input=value, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Error(f"writing {path}: {r.stderr.strip() or r.returncode}")
+
+
+def cmd_flash(hat, args):
+    log = (lambda t: print(t, file=sys.stderr)) if args.debug else None
+    say = (lambda t: None) if args.json else print
+    image = None
+    if not args.check:
+        try:
+            image = lpcisp.prepare_image(lpcisp.load_elf(args.elf))
+        except OSError as e:
+            raise Error(f"{args.elf}: {e.strerror}")
+        except lpcisp.IspError as e:
+            raise Error(str(e))
+        say(f"{args.elf}: {len(image)} bytes, {len(image) // lpcisp.SECTOR} sectors")
+    dev = f"{args.bus}-{ADDR_BOARD:04x}"
+    bound = os.path.exists(os.path.join(DRIVER_DIR, dev))
+    if bound:
+        say(f"unbinding the driver from {dev}")
+        sysfs_write(os.path.join(DRIVER_DIR, "unbind"), dev)
+    result = {}
+    pins = isp = None
+    try:
+        pins = lpcisp.Pins()
+        isp = lpcisp.Isp(args.port, args.baud, log)
+        pins.enter_isp()
+        isp.sync()
+        pid = isp.part_id()
+        result["part"] = lpcisp.PART_IDS.get(pid, f"0x{pid:04X}")
+        result["boot"] = isp.boot_version()
+        say(f"{result['part']}, boot code {result['boot']}")
+        if pid not in lpcisp.PART_IDS:
+            raise Error(f"unexpected part ID 0x{pid:04X}")
+        if image is not None:
+            if args.verify:
+                result["match"] = lpcisp.verify(isp, image)
+                say("flash matches the image" if result["match"] else "flash differs from the image")
+            else:
+                t = time.monotonic()
+                lpcisp.program(isp, image, progress=None if args.json else lambda s, n: print(
+                    f"\rsector {s:2d} of {n}", end="", flush=True))
+                say("")
+                if not lpcisp.verify(isp, image):
+                    raise Error("verification failed: CRC of the flash differs from the image")
+                result["seconds"] = round(time.monotonic() - t, 1)
+                say(f"programmed and verified in {result['seconds']} s")
+        pins.run()
+    except lpcisp.IspError as e:
+        raise Error(str(e))
+    finally:
+        if isp:
+            isp.close()
+        if pins:
+            pins.close()
+        if bound:
+            time.sleep(0.1)
+            say(f"binding the driver to {dev}")
+            try:
+                sysfs_write(os.path.join(DRIVER_DIR, "bind"), dev)
+            except Error as e:
+                print(f"aes42hat: {e} (see dmesg)", file=sys.stderr)
+    if args.json:
+        print(json.dumps(result))
+    return 0 if result.get("match", True) else 1
+
+
 def cmd_version(hat, args):
     v = hat.board_read(REG_VERSION)[0]
     emit(args, {"version": v}, [str(v)])
@@ -1190,6 +1274,19 @@ def main(argv=None):
     p.add_argument("-j", "--json", action="store_true", help="output JSON")
     p.add_argument("-v", "--verbose", action="store_true", help="print the result after setting")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="command")
+
+    s = sub.add_parser("flash", help="program the controller firmware through the UART ISP",
+                       description="Resets the controller into its ROM bootloader (GPIO7 = ISP, GPIO12 = "
+                                   "reset) and programs the ELF file through /dev/ttyAMA0. A bound kernel "
+                                   "driver is unbound for the time being (sysfs, via sudo).")
+    s.add_argument("elf", nargs="?", default=DEFAULT_ELF,
+                   help="firmware ELF file (default: fw/build/src/Release/aes42hat)")
+    s.add_argument("--verify", action="store_true", help="only compare the flash with the ELF file")
+    s.add_argument("--check", action="store_true", help="only enter ISP and read the part ID")
+    s.add_argument("--port", default="/dev/ttyAMA0", help="UART (default /dev/ttyAMA0)")
+    s.add_argument("--baud", type=int, default=115200, help="baud rate (default 115200)")
+    s.add_argument("--debug", action="store_true", help="log the ISP dialogue on stderr")
+    s.set_defaults(func=cmd_flash, nohat=True)
 
     s = sub.add_parser("version", help="firmware version")
     s.set_defaults(func=cmd_version)
@@ -1376,7 +1473,7 @@ def main(argv=None):
 
     args = p.parse_args(argv)
     try:
-        hat = Hat(args.bus)
+        hat = None if getattr(args, "nohat", False) else Hat(args.bus)
         rc = args.func(hat, args)
         return rc if isinstance(rc, int) else 0
     except Error as e:
