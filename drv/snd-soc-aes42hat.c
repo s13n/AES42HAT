@@ -36,7 +36,8 @@
  * "AES x Signal" (blocks received), "AES x Deviation" (received rate
  * against the transmitted one, 0.01 ppm; -32768: no signal), "AES x
  * Phantom Voltage" (0.1 V; reading it clears the channel's phantom fault
- * service request). "IEC958 Capture Default" and "IEC958 Playback Default"
+ * service request) and "AES x User Data" (user bits of the latest block
+ * received, 24 bytes left, 24 right). "IEC958 Capture Default" and "IEC958 Playback Default"
  * with index 0..3 are the received and transmitted channel status.
  *
  * Transmitted channel status: the driver sets it at probe to AES3
@@ -868,24 +869,33 @@ static int aes42hat_vphantom_get(struct snd_kcontrol *kcontrol, struct snd_ctl_e
  * Page selection, access and return to page 0 (control registers) go into one
  * I2C transfer with repeated starts: tools use the same page register.
  */
+/* One buffer of page 1 or 2: 48 bytes from 0x00 (channel status) or 0x40 (user data). */
+static int src_buf_read(struct aes42hat *hat, int ch, u8 page, u8 reg, u8 *buf)
+{
+	u8 sel[2] = { SRC_PAGE, page }, page0[2] = { SRC_PAGE, 0 };
+	u8 start = SRC_INC | reg;
+	struct i2c_msg m[] = {
+		{ .addr = SRC_ADDR(ch), .len = sizeof(sel), .buf = sel },
+		{ .addr = SRC_ADDR(ch), .len = 1, .buf = &start },
+		{ .addr = SRC_ADDR(ch), .flags = I2C_M_RD, .len = 48, .buf = buf },
+		{ .addr = SRC_ADDR(ch), .len = sizeof(page0), .buf = page0 },
+	};
+	int ret = i2c_transfer(hat->ctl->adapter, m, ARRAY_SIZE(m));
+
+	if (ret < 0)
+		return ret;
+	return ret == ARRAY_SIZE(m) ? 0 : -EIO;
+}
+
 /* Channel status of one subchannel (0 left, 1 right) of page 1 or 2. */
 static int src_cs_read(struct aes42hat *hat, int ch, u8 page, int sub, u8 *status)
 {
-	u8 sel[2] = { SRC_PAGE, page }, page0[2] = { SRC_PAGE, 0 };
-	u8 reg = SRC_INC | 0x00, buf[48];
-	struct i2c_msg m[] = {
-		{ .addr = SRC_ADDR(ch), .len = sizeof(sel), .buf = sel },
-		{ .addr = SRC_ADDR(ch), .len = 1, .buf = &reg },
-		{ .addr = SRC_ADDR(ch), .flags = I2C_M_RD, .len = sizeof(buf), .buf = buf },
-		{ .addr = SRC_ADDR(ch), .len = sizeof(page0), .buf = page0 },
-	};
+	u8 buf[48];
 	int ret, i;
 
-	ret = i2c_transfer(hat->ctl->adapter, m, ARRAY_SIZE(m));
-	if (ret < 0)
+	ret = src_buf_read(hat, ch, page, 0x00, buf);
+	if (ret)
 		return ret;
-	if (ret != ARRAY_SIZE(m))
-		return -EIO;
 	for (i = 0; i < 24; i++)
 		status[i] = bitrev8(buf[2 * i + sub]);
 	return 0;
@@ -1119,6 +1129,36 @@ static int aes42hat_link_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
 }
 
 /*
+ * "AES x User Data": user bits of the latest block received, 24 bytes of the
+ * left subchannel followed by 24 of the right one, first transmitted bit in
+ * bit 0. AES42 microphones send their status there, in several pages.
+ */
+static int aes42hat_userdata_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_BYTES;
+	uinfo->count = 48;
+	return 0;
+}
+
+static int aes42hat_userdata_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	u8 buf[48];
+	int ret, i;
+
+	mutex_lock(&hat->lock);
+	ret = src_buf_read(hat, PV_CH(kcontrol->private_value), 1, 0x40, buf);
+	mutex_unlock(&hat->lock);
+	if (ret)
+		return ret;
+	for (i = 0; i < 24; i++) {
+		uc->value.bytes.data[i] = bitrev8(buf[2 * i]);
+		uc->value.bytes.data[24 + i] = bitrev8(buf[2 * i + 1]);
+	}
+	return 0;
+}
+
+/*
  * "IEC958 Playback Con Mask" / "Pro Mask": the bits of the transmitted
  * channel status that "IEC958 Playback Default" sets. All bytes reach the
  * transmitter; not settable are the fields the driver keeps (sampling
@@ -1161,7 +1201,10 @@ static int aes42hat_iec958_mask_get(struct snd_kcontrol *kcontrol, struct snd_ct
 	  .get = aes42hat_dev_get, .private_value = CH_PV(ch, 0) },			\
 	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Phantom Voltage",	\
 	  .access = RO_VOLATILE, .info = aes42hat_vphantom_info,			\
-	  .get = aes42hat_vphantom_get, .private_value = CH_PV(ch, 0) }
+	  .get = aes42hat_vphantom_get, .private_value = CH_PV(ch, 0) },		\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " User Data",	\
+	  .access = RO_VOLATILE, .info = aes42hat_userdata_info,			\
+	  .get = aes42hat_userdata_get, .private_value = CH_PV(ch, 0) }
 
 /* IEC958 controls with index = channel; ASoC would reset the index to 0. */
 /*

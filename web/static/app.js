@@ -58,6 +58,9 @@ function buildChannels() {
       el.dataset.ch = ch;
     }
     $(".rxcs", node).dataset.ch = ch;
+    const ud = $(".udbtn", node);
+    ud.dataset.ch = ch;
+    ud.onclick = () => openUd(ch);
     host.appendChild(node);
   });
 }
@@ -180,6 +183,7 @@ function render(numid) {
   if (/^AES . Phantom Power Switch$/.test(c.name)) render(ctl(c.name.replace("Power Switch", "Voltage"))?.numid);
   if (/^IEC958 (Right )?Capture Default$/.test(c.name)) renderRx(c.index);
   if (/^AES . Signal$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
+  if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdButton(LETTERS.indexOf(c.name[4]));
   if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);
   if (c.name === "Sample Rate") {
     LETTERS.forEach((_, i) => renderRx(i));
@@ -218,6 +222,79 @@ function renderRx(ch) {
   }
   host.innerHTML = html;
   host.classList.toggle("stale", stale);
+}
+
+// --- AES42 user data -------------------------------------------------------
+// The microphone sends its pages one per block, most of them only once a
+// second: while the window is open, the server samples the control in quick
+// succession, and the latest block of every page is kept.
+
+const UD_SAMPLE_MS = 500, UD_PAUSE_MS = 500, UD_STALE_MS = 6000;
+let ud = null;                  // {ch, pages: key -> {block, time}, differ} while the window is open
+
+const udCtl = ch => ctl(`AES ${LETTERS[ch]} User Data`);
+
+function renderUdButton(ch) {
+  const btn = $(`.udbtn[data-ch="${ch}"]`), c = udCtl(ch);
+  if (!btn) return;
+  const signal = !!ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0];
+  const data = /[^0]/.test(c?.value ?? "");
+  btn.disabled = !(signal && data);
+  btn.title = !c ? "needs a newer driver" : !signal ? "no signal" : data ? "" : "no user data in the signal";
+}
+
+function openUd(ch) {
+  ud = {ch, pages: new Map(), differ: false};
+  const dlg = $("#ud");
+  $(".letter", dlg).textContent = LETTERS[ch];
+  $(".close", dlg).onclick = () => dlg.close();
+  dlg.onclick = ev => { if (ev.target === dlg) dlg.close(); };     // click outside
+  dlg.onclose = () => { ud = null; };
+  renderUd();
+  dlg.showModal();
+  sampleUd(ud);
+}
+
+async function sampleUd(session) {
+  while (ud === session) {
+    let error = "";
+    const c = udCtl(session.ch);
+    try {
+      if (!document.hidden && c) {
+        const r = await api(`/api/sample?numid=${c.numid}&ms=${UD_SAMPLE_MS}`), now = Date.now();
+        const live = r.values.filter(v => /[^0]/.test(v)).map(AES3.fromHex);
+        for (const b of live) session.pages.set(AES42.keyOf(b), {block: b.slice(0, 24), time: now});
+        session.differ = live.some(b => b.slice(0, 24).some((x, i) => x !== b[24 + i]));
+      }
+    } catch (e) { error = e.message; }
+    if (ud !== session) return;
+    renderUd(error);
+    await new Promise(r => setTimeout(r, UD_PAUSE_MS));
+  }
+}
+
+function renderUd(error = "") {
+  const now = Date.now(), keys = [...ud.pages.keys()].sort();
+  const signal = !!ctl(`AES ${LETTERS[ud.ch]} Signal`)?.value?.[0];
+  const notes = [];
+  if (error) notes.push(lamp("bad", error));
+  if (!signal) notes.push(lamp("warn", "no signal"));
+  if (!keys.length) notes.push("waiting for data …");
+  // SCHOEPS console mode uses the right subchannel's user bits for text
+  if (ud.differ) notes.push("The subchannels differ (console mode?); shown is the left one.");
+  $("#udnote").innerHTML = notes.join(" &nbsp; ") || "Updated about once a second.";
+  const list = rows => `<dl class="csdl">${rows.map(([k, v, s]) =>
+    `<dt>${escapeHtml(k)}</dt><dd class="${s}">${escapeHtml(v)}</dd>`).join("")}</dl>`;
+  let html = "";
+  // the flags of the most recent block, preferably of the status page
+  const latest = ud.pages.get("0") ?? ud.pages.get(keys[0]);
+  if (latest) html += `<section><h3>Current state</h3>${list(AES42.common(latest.block))}</section>`;
+  for (const k of keys) {
+    const {block, time} = ud.pages.get(k), p = AES42.page(block);
+    if (AES42.pageOf(block) === 3 && !block.slice(1, 23).some(x => x)) continue;    // reserved and empty
+    html += `<section class="${now - time > UD_STALE_MS ? "stale" : ""}"><h3>${p.title}</h3>${list(p.rows)}</section>`;
+  }
+  $("#udpages").innerHTML = html;
 }
 
 function renderTxCommon() {

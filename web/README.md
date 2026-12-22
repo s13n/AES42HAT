@@ -23,6 +23,14 @@ format, all zero, wrong CRCC).
 The received channel status is shown once while both subchannels agree, else
 for left and right.
 
+"AES42 user data" opens a window with the status that an AES42 microphone sends
+in the user bits (AES42 annex D): current state (limiting, overload, mute, gain
+reduction), settings, features, type, serial number and versions. The button is
+active while a signal with user data is received. The microphone sends most
+pages only once a second, in a single block, so the window samples the user
+data in quick succession (`/api/sample`) and keeps the latest block of each
+page; pages not received for 6 s are dimmed.
+
 The Pi side (`aes42hat-web`, Python standard library, ALSA through ctypes on
 libasound) only serves ALSA's raw view; the presentation is the browser's
 (`static/`, plain HTML/CSS/JavaScript without external resources):
@@ -31,6 +39,7 @@ libasound) only serves ALSA's raw view; the presentation is the browser's
 |---|---|
 | `GET /api/controls` | card info, all control elements: numid, name, index, type, count, range or enum texts, access flags, value |
 | `GET /api/values[?numid=1,2]` | values of all or the given elements |
+| `GET /api/sample?numid=1[&ms=1000]` | reads one element in quick succession for the given time (at most 3 s), returns the distinct values |
 | `PUT /api/controls/NUMID` with `{"value": ...}` | writes, returns the value read back |
 | `GET /api/events` | server-sent events: `value` {numid, value} on ALSA change notifications, `reload` when elements change, `card` {present} |
 

@@ -11,6 +11,10 @@ through ctypes on libasound.
 HTTP API (JSON):
   GET  /api/controls            card and all control elements, with values
   GET  /api/values[?numid=1,2]  values of all or the given elements
+  GET  /api/sample?numid=1[&ms=1000]
+                                reads one element in quick succession for the
+                                given time (at most 3000 ms) and returns the
+                                distinct values: {numid, reads, values}
   PUT  /api/controls/NUMID      {"value": [...]} writes, returns the new value
   GET  /api/events              server-sent events: "value" {numid, value},
                                 "reload" (elements changed), "card" {present}
@@ -324,6 +328,21 @@ class Card:
             return out
         return self._call(f)
 
+    def sample(self, numid, ms):
+        """Distinct values of an element read for a while; each read takes the
+        lock on its own, so that other requests get through."""
+        seen, reads = [], 0
+        end = time.monotonic() + min(max(ms, 0), 3000) / 1000
+        while True:
+            v = self.values([numid]).get(numid)
+            if v is None:
+                raise KeyError(numid)
+            reads += 1
+            if v not in seen and len(seen) < 200:
+                seen.append(v)
+            if time.monotonic() >= end:
+                return {"numid": numid, "reads": reads, "values": seen}
+
     def write(self, numid, value):
         if self.read_only:
             raise PermissionError("the server runs read-only")
@@ -440,8 +459,13 @@ class Handler(BaseHTTPRequestHandler):
                 q = parse_qs(url.query).get("numid")
                 ids = [int(x) for x in ",".join(q).split(",") if x] if q else None
                 return self._json({str(k): v for k, v in self.card.values(ids).items()})
+            if url.path == "/api/sample":
+                q = parse_qs(url.query)
+                return self._json(self.card.sample(int(q["numid"][0]), int(q.get("ms", ["1000"])[0])))
             if url.path == "/api/events":
                 return self._events()
+        except KeyError:
+            return self._error(404, "no such element")
         except AlsaError as e:
             return self._error(503, str(e))
         except ValueError as e:

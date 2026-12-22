@@ -172,6 +172,23 @@ form.txch.dirty .dirtyline { visibility: visible; }
 .rxcs h4 { margin: 8px 0 4px; font-size: 12px; color: var(--muted); font-weight: 500; }
 .rxcs p.warn { color: var(--warn); margin: 0 0 4px; }
 .rxcs.stale dd { opacity: 0.55; }
+.udrow { margin: 10px 0 0; }
+#ud {
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  width: min(620px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 14px 18px 18px;
+}
+#ud::backdrop { background: rgb(0 0 0 / 0.35); }
+.udhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.udhead h2 { margin: 0; }
+.udhead .letter { color: var(--accent); }
+#udnote { margin: 6px 0 0; }
+#ud .csdl { grid-template-columns: 120px 1fr; align-items: baseline; }
+#ud .stale { opacity: 0.5; }
 .channel { min-width: 0; }
 .buttons { display: flex; gap: 8px; justify-content: flex-end; }
 

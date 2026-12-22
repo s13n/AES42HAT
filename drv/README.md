@@ -71,6 +71,7 @@ clock.
 | `AES x Signal` | blocks are received (read only) |
 | `AES x Deviation` | received rate against the transmitted one, 0.01 ppm; -32768: no signal (read only) |
 | `AES x Phantom Voltage` | 0.1 V; reading it clears the channel's phantom fault service request |
+| `AES x User Data` | user bits of the latest block received, 24 bytes of the left and 24 of the right subchannel; AES42 microphones send their status there in several pages, one per block (read only) |
 | `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D, see "Transmitted channel status" |
 | `IEC958 Right Capture Default` / `IEC958 Right Playback Default`, index 0..3 | the same for the right subchannel |
 | `IEC958 Subchannel Link Playback Switch`, index 0..3 | transmit the same channel status on both subchannels (default on) |
