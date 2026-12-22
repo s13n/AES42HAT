@@ -45,7 +45,8 @@
  * with the rate in effect, and the word length (byte 2 bits 0..5) with the
  * sample width of the playback stream; in consumer format (byte 0 bit 0
  * clear) it keeps byte 3 bits 0..3 and 7 instead. "IEC958 Playback Default"
- * sets the other fields. The controller enters the CRCC (byte 23) from
+ * sets the other fields ("IEC958 Playback Con Mask" / "Pro Mask" show
+ * which). The controller enters the CRCC (byte 23) from
  * firmware 7 on. At unbind the driver sets it back to zero, as the
  * controller leaves it, so the transmitted signal shows whether the driver
  * is in control.
@@ -901,6 +902,16 @@ static int src_cs_write(struct aes42hat *hat, int ch, const u8 *status)
 #define AES4_PRO_FS_176400	(11 << 3)
 #define AES4_PRO_FS_SCALING	(1 << 7)	/* 1/1.001 */
 
+/*
+ * AES3-2 byte 2: bits 0..2 = 0 is a maximum of 20 bits, 4 of 24 bits
+ * (IEC958_AES2_PRO_SBITS_20 = 2 would be 20 bits plus coordination signal);
+ * bits 3..5 = 5 is 24 of 24 or 20 of 20 bits, 1 is 20 of 24 or 16 of 20
+ * (asoundef.h's IEC958_AES2_PRO_WORDLEN_20_16 = 6 is 21 or 17 bits in
+ * AES3-2-2009).
+ */
+#define AES2_PRO_SBITS_MAX20	(0 << 0)
+#define AES2_PRO_WORDLEN_20_16	(1 << 3)
+
 /* Professional baseline: no emphasis, two-channel mode, 24 bits. */
 static void cs_baseline(u8 *cs)
 {
@@ -949,9 +960,9 @@ static void cs_fill(u8 *cs, unsigned int rate, unsigned int width)
 		return;
 	cs[2] &= ~(IEC958_AES2_PRO_SBITS | IEC958_AES2_PRO_WORDLEN);
 	if (width <= 16)
-		cs[2] |= IEC958_AES2_PRO_SBITS_20 | IEC958_AES2_PRO_WORDLEN_20_16;
+		cs[2] |= AES2_PRO_SBITS_MAX20 | AES2_PRO_WORDLEN_20_16;
 	else if (width <= 20)
-		cs[2] |= IEC958_AES2_PRO_SBITS_20 | IEC958_AES2_PRO_WORDLEN_24_20;
+		cs[2] |= AES2_PRO_SBITS_MAX20 | IEC958_AES2_PRO_WORDLEN_24_20;
 	else
 		cs[2] |= IEC958_AES2_PRO_SBITS_24 | IEC958_AES2_PRO_WORDLEN_24_20;
 }
@@ -1036,6 +1047,29 @@ static int aes42hat_iec958_put(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	return hat->tx_valid[ch] ? changed : -EIO;
 }
 
+/*
+ * "IEC958 Playback Con Mask" / "Pro Mask": the bits of the transmitted
+ * channel status that "IEC958 Playback Default" sets. All bytes reach the
+ * transmitter; not settable are the fields the driver keeps (sampling
+ * frequency, in professional format also the word length) and, in
+ * professional format, the CRCC that the controller enters.
+ */
+static int aes42hat_iec958_mask_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	u8 *m = uc->value.iec958.status;
+
+	memset(m, 0xff, 24);
+	if (PV_X(kcontrol->private_value)) {		/* professional */
+		m[0] &= ~IEC958_AES0_PRO_FS;
+		m[2] &= ~(IEC958_AES2_PRO_SBITS | IEC958_AES2_PRO_WORDLEN);
+		m[4] &= ~(AES4_PRO_FS | AES4_PRO_FS_SCALING);
+		m[23] = 0;
+	} else {
+		m[3] &= ~IEC958_AES3_CON_FS;
+	}
+	return 0;
+}
+
 #define RO_VOLATILE	(SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE)
 
 #define AES42HAT_CHANNEL_CONTROLS(ch, letter)						\
@@ -1067,7 +1101,15 @@ static int aes42hat_iec958_put(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
 	  .name = SNDRV_CTL_NAME_IEC958("", PLAYBACK, DEFAULT), .index = ch,		\
 	  .info = aes42hat_iec958_info, .get = aes42hat_iec958_get,			\
-	  .put = aes42hat_iec958_put, .private_value = CH_PV(ch, 2) }
+	  .put = aes42hat_iec958_put, .private_value = CH_PV(ch, 2) },			\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
+	  .name = SNDRV_CTL_NAME_IEC958("", PLAYBACK, CON_MASK), .index = ch,		\
+	  .access = SNDRV_CTL_ELEM_ACCESS_READ, .info = aes42hat_iec958_info,		\
+	  .get = aes42hat_iec958_mask_get, .private_value = CH_PV(ch, 0) },		\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
+	  .name = SNDRV_CTL_NAME_IEC958("", PLAYBACK, PRO_MASK), .index = ch,		\
+	  .access = SNDRV_CTL_ELEM_ACCESS_READ, .info = aes42hat_iec958_info,		\
+	  .get = aes42hat_iec958_mask_get, .private_value = CH_PV(ch, 1) }
 
 static const struct snd_kcontrol_new aes42hat_iec958_controls[] = {
 	AES42HAT_IEC958_CONTROLS(0),

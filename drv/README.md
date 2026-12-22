@@ -87,11 +87,33 @@ the driver is in control:
   (byte 0 bit 0 clear) it keeps the sampling frequency in byte 3 instead.
 - `IEC958 Playback Default` sets the other fields (e.g. `iecset -c
   AES42HAT -n 1 ...`); a sampling frequency or word length written there is
-  replaced by the driver's.
+  replaced by the driver's. `IEC958 Playback Con Mask` and `Pro Mask`
+  (read only) show which bits it sets.
+- The word length codes follow AES3-2-2009, not `asoundef.h`, whose
+  `IEC958_AES2_PRO_WORDLEN_20_16` means 21/17 bits in the standard and
+  `IEC958_AES2_PRO_SBITS_20` 20 bits plus coordination signal.
 - The controller enters the CRCC (byte 23) in professional format
   (firmware 7).
 - At unbind (module unload, `aes42hat flash`) the driver sets it back to
   zero.
+
+`50-aes42hat.conf` defines the ALSA `iec958` device for the card:
+`aplay -D iec958:CARD=AES42HAT,AES0=0x05,AES1=0x08,AES2=0x2c,AES3=0x00`
+sets bytes 0..3 of all four outputs while the stream is open (ALSA's
+`hooks`/`ctl_elems` mechanism, as the card configurations in
+`/usr/share/alsa/cards` do it); without AESx arguments ALSA's consumer
+defaults apply. ALSA finds it by the driver name, `simple-card`, so it
+applies to every simple-audio-card. `make install` installs it to
+`/etc/alsa/conf.d`, together with a WirePlumber rule
+(`50-aes42hat-wireplumber.conf`, to `/etc/wireplumber/wireplumber.conf.d`)
+that sets the card's profile to "Pro Audio" (all 8 channels of `hw:`).
+Without the rule, PipeWire (ACP) would choose "Digital Stereo (IEC958)" as
+soon as the `iec958` device exists: it holds `iec958` permanently with the
+consumer defaults, locks the control and offers only two channels (seen
+2026-12-22). A profile chosen by hand is remembered in
+`~/.local/state/wireplumber/default-profile` and takes precedence over the
+rule; delete the line `alsa_card.platform-aes42hat-sound=...` there to
+return to it.
 
 `alsactl restore` at card registration also restores the channel status
 saved with `alsactl store`, so a state saved under an older driver (all
