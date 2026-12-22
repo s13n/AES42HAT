@@ -218,3 +218,9 @@ td code { font-size: 12px; word-break: break-all; }
   border-radius: 6px;
   max-width: 90vw;
 }
+
+/* console window */
+body.console { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+body.console header .letter { color: var(--accent); }
+#term { flex: 1; min-height: 0; background: #17171a; padding: 6px 0 6px 8px; }
+#pending { font-size: 13px; color: var(--muted); }

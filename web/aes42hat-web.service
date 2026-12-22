@@ -5,7 +5,7 @@ After=sound.target network.target
 [Service]
 ExecStart=/usr/local/lib/aes42hat-web/aes42hat-web --card AES42HAT --port 8042
 DynamicUser=yes
-SupplementaryGroups=audio
+SupplementaryGroups=audio dialout
 Restart=on-failure
 RestartSec=2
 

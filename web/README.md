@@ -43,9 +43,22 @@ value, or their default if unknown. Reset and storing the settings in the
 microphone ask for confirmation. "Reset" uses command 4 where supported, as the
 CMD 42 (software 03.00) ignores the resets of command 0.
 
+If the microphone reports support for the SCHOEPS console mode, "Console …" in
+that window opens its console in a browser window of its own, a terminal
+(`static/console.html`). It needs phantom power and remote control mode 2.
+Copy with Ctrl+C (with text selected), Ctrl+Shift+C or the context menu; paste
+with Ctrl+V or the context menu. Without a selection, Ctrl+C only stops text
+still being sent: the characters ^C and ^\ are never passed to the microphone.
+The microphone takes about 31 characters per second, so longer text takes a
+while; the title bar shows what is left, and "Stop" drops it. There is one
+console at a time, because the controller has one path for it; a second window
+can take it over. Closing the window ends console mode.
+
 The Pi side (`aes42hat-web`, Python standard library, ALSA through ctypes on
 libasound) only serves ALSA's raw view; the presentation is the browser's
-(`static/`, plain HTML/CSS/JavaScript without external resources):
+(`static/`, plain HTML/CSS/JavaScript; nothing is loaded from elsewhere). The
+terminal is xterm.js 5.5.0 with addon-fit 0.10.0 (MIT license, `static/xterm/`,
+from the npm packages, without the source map references):
 
 | Request | Answer |
 |---|---|
@@ -53,6 +66,8 @@ libasound) only serves ALSA's raw view; the presentation is the browser's
 | `GET /api/values[?numid=1,2]` | values of all or the given elements |
 | `GET /api/sample?numid=1[&ms=1000]` | reads one element in quick succession for the given time (at most 3 s), returns the distinct values |
 | `PUT /api/controls/NUMID` with `{"value": ...}` | writes, returns the value read back |
+| `PUT /api/console` with `{"channel": 0, "takeover": false}` | opens the microphone's console; the answer stays open, one JSON object per line: `session` first, then `data` (base64), `pending` (bytes waiting), `closed` (reason); ends when the request is closed |
+| `PUT /api/console/input` with `{"session": ..., "data": base64, "clear": false}` | sends to the microphone; `clear` first drops what is waiting |
 | `GET /api/events` | server-sent events: `value` {numid, value} on ALSA change notifications, `reload` when elements change, `card` {present} |
 
 Values: BOOLEAN list of true/false, INTEGER list of numbers, ENUMERATED list
@@ -71,12 +86,14 @@ power is on), rates as enum texts, channel status per AES3-2-2009 (as
 
     ./aes42hat-web [--card AES42HAT] [--bind 0.0.0.0] [--port 8042] [--read-only] [-v]
 
-then http://<Pi>:8042/. Needs access to `/dev/snd/controlC*` (group `audio`).
+then http://<Pi>:8042/. Needs access to `/dev/snd/controlC*` (group `audio`),
+and for the console to `/dev/ttyAMA0` (group `dialout`, option `--tty`).
 
 As a service: `sudo make install`, then `sudo systemctl enable --now
-aes42hat-web` (runs as a dynamic user in group `audio`).
+aes42hat-web` (runs as a dynamic user in groups `audio` and `dialout`).
 
 There is no authentication: whoever reaches the port can switch phantom
-power and change the clocking. By default the server listens on all
+power, change the clocking and, through the console, delete files in the
+microphone or format its file system. By default the server listens on all
 interfaces; use `--bind 127.0.0.1` (and an SSH tunnel) or `--read-only`
 where that matters.

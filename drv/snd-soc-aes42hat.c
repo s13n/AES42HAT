@@ -101,6 +101,7 @@
 #define CTL_RATE_REJECTED	0x40
 #define CTL_RCLK		0x03	/* bits 2..0 channel + 1 driving RCLK, bits 5..4 RXCKOD, bit 7 in effect */
 #define CTL_RCLK_APPLIED	0x80
+#define CTL_CONSOLE		0x0C	/* channel whose microphone console is on the UART, 0xFF none */
 #define CTL_MCLK		0x14	/* 4 bytes, Hz, little endian */
 #define CTL_MEAS		0x20	/* write: gate in 10 ms; read: status */
 #define CTL_MEAS_BUSY		0x80
@@ -695,6 +696,41 @@ static int aes42hat_source_put(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	if (src >= ARRAY_SIZE(aes42hat_source_texts))
 		return -EINVAL;
 	ret = aes42hat_set_source(hat, src);
+	return ret ?: 1;
+}
+
+/*
+ * "Console Channel": the microphone whose console (SCHOEPS console mode) the
+ * controller connects to its UART. Deselecting it ends console mode.
+ */
+static const char * const aes42hat_console_texts[] = { "Off", "AES A", "AES B", "AES C", "AES D" };
+
+static int aes42hat_console_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	u8 v;
+	int ret;
+
+	mutex_lock(&hat->lock);
+	ret = ctl_read(hat, CTL_CONSOLE, &v, 1);
+	mutex_unlock(&hat->lock);
+	if (ret)
+		return ret;
+	uc->value.enumerated.item[0] = v < 4 ? v + 1 : 0;
+	return 0;
+}
+
+static int aes42hat_console_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	unsigned int item = uc->value.enumerated.item[0];
+	int ret;
+
+	if (item >= ARRAY_SIZE(aes42hat_console_texts))
+		return -EINVAL;
+	mutex_lock(&hat->lock);
+	ret = i2c_smbus_write_byte_data(hat->ctl, CTL_CONSOLE, item ? item - 1 : 0xff);
+	mutex_unlock(&hat->lock);
 	return ret ?: 1;
 }
 
@@ -1524,6 +1560,7 @@ static void aes42hat_component_remove(struct snd_soc_component *component)
 }
 
 static SOC_ENUM_SINGLE_EXT_DECL(aes42hat_source_enum, aes42hat_source_texts);
+static SOC_ENUM_SINGLE_EXT_DECL(aes42hat_console_enum, aes42hat_console_texts);
 
 static const struct snd_kcontrol_new aes42hat_controls[] = {
 	SOC_ENUM_EXT("Clock Source", aes42hat_source_enum, aes42hat_source_get, aes42hat_source_put),
@@ -1552,6 +1589,7 @@ static const struct snd_kcontrol_new aes42hat_controls[] = {
 	AES42HAT_CHANNEL_CONTROLS(1, "B"),
 	AES42HAT_CHANNEL_CONTROLS(2, "C"),
 	AES42HAT_CHANNEL_CONTROLS(3, "D"),
+	SOC_ENUM_EXT("Console Channel", aes42hat_console_enum, aes42hat_console_get, aes42hat_console_put),
 };
 
 /* --- DAI ----------------------------------------------------------------- */

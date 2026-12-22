@@ -16,6 +16,12 @@ HTTP API (JSON):
                                 given time (at most 3000 ms) and returns the
                                 distinct values: {numid, reads, values}
   PUT  /api/controls/NUMID      {"value": [...]} writes, returns the new value
+  PUT  /api/console             {"channel": 0..3, "takeover": false} opens the
+                                microphone's console; the answer stays open and
+                                delivers one JSON object per line, see Console
+  PUT  /api/console/input       {"session": ..., "data": base64, "clear": false}
+                                sends to the microphone; "clear" first drops
+                                what is still waiting
   GET  /api/events              server-sent events: "value" {numid, value},
                                 "reload" (elements changed), "card" {present}
 Values: BOOLEAN list of true/false, INTEGER/INTEGER64 list of numbers,
@@ -24,14 +30,21 @@ ENUMERATED list of item numbers, BYTES hex string, IEC958 hex string of the
 """
 
 import argparse
+import base64
 import ctypes
 import ctypes.util
 import errno
+import fcntl
 import json
 import mimetypes
 import os
 import queue
+import secrets
+import select
+import socket
+import struct
 import sys
+import termios
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -429,11 +442,177 @@ class Card:
 
 
 # --------------------------------------------------------------------------
+# Microphone console (SCHOEPS console mode)
+
+class ConsoleBusy(Exception):
+    pass
+
+
+class ConsoleSession:
+    def __init__(self, channel):
+        self.id = secrets.token_hex(16)
+        self.channel = channel
+        self.queue = bytearray()
+        self.lock = threading.Lock()
+        self.clear = False
+        self.taken = False
+        self.wake_r, self.wake_w = os.pipe()
+
+    def wake(self):
+        os.write(self.wake_w, b"x")
+
+
+class Console:
+    """The controller connects the console of one microphone (ALSA control
+    "Console Channel") to its UART, so there is one session at a time.
+
+    A session lasts as long as the HTTP request that opened it. Its lines:
+      {"session": id}     first line
+      {"data": base64}    output of the microphone
+      {"pending": n}      input bytes still waiting, sent while there are many
+      {"closed": reason}  last line, if the server ends the session
+      {}                  keepalive
+    """
+    BAUD = termios.B460800              # the controller runs at 468750
+    # Single bytes with a pause: the controller loses some of those that
+    # arrive back to back. The microphone only takes about 31 per second; the
+    # controller buffers 64 and stops the UART with XOFF at 48.
+    PACE = 0.01
+    REPORT_MIN = 8                      # fewer bytes waiting aren't reported
+    MAX_QUEUE = 65536
+
+    def __init__(self, card, tty):
+        self.card = card
+        self.tty = tty
+        self.busy = threading.Lock()
+        self.session = None
+
+    def _select(self, item):
+        for n, i in list(self.card.info.items()):
+            if i["name"] == "Console Channel":
+                return self.card.write(n, [item])
+        raise ConsoleBusy("the driver has no console control")
+
+    def _selected(self):
+        for n, i in list(self.card.info.items()):
+            if i["name"] == "Console Channel":
+                return self.card.values([n]).get(n)
+        return None
+
+    def _open_tty(self):
+        fd = os.open(self.tty, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.ioctl(fd, termios.TIOCEXCL)
+            a = termios.tcgetattr(fd)
+            a[0], a[1], a[3] = termios.IXON, 0, 0
+            a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+            a[4] = a[5] = self.BAUD
+            termios.tcsetattr(fd, termios.TCSAFLUSH, a)
+            termios.tcflow(fd, termios.TCOON)
+        except Exception:
+            os.close(fd)
+            raise
+        return fd
+
+    def input(self, sid, data, clear):
+        s = self.session
+        if s is None or not secrets.compare_digest(s.id, str(sid)):
+            raise KeyError(sid)
+        with s.lock:
+            if clear:
+                s.queue.clear()
+                s.clear = True
+            if len(s.queue) + len(data) > self.MAX_QUEUE:
+                raise ValueError(f"too much text at once (at most {self.MAX_QUEUE} bytes)")
+            s.queue += data.translate(None, b"\x11\x13")     # flow control of the UART
+            if self.session is s:       # else its pipe may be closed already
+                s.wake()
+
+    def run(self, channel, takeover, sock, start, send):
+        """One session, in the thread of its request. start() begins the
+        answer, send(obj) sends one line."""
+        old = self.session
+        if takeover and old:
+            with old.lock:
+                if self.session is old:
+                    old.taken = True
+                    old.wake()
+        # a page being reloaded needs a moment to let go
+        if not self.busy.acquire(timeout=5 if takeover else 1):
+            raise ConsoleBusy("the console is in use in another window")
+        s, fd = ConsoleSession(channel), None
+        try:
+            self.card.values([])        # makes sure that the card is open
+            try:
+                fd = self._open_tty()
+            except OSError as e:
+                raise ConsoleBusy(f"{self.tty}: {e.strerror}") from e
+            self._select(channel + 1)
+            self.session = s
+            start()
+            send({"session": s.id})
+            self._loop(s, fd, sock, send)
+        finally:
+            with s.lock:
+                self.session = None
+                os.close(s.wake_r)
+                os.close(s.wake_w)
+            if fd is not None:
+                termios.tcflush(fd, termios.TCIOFLUSH)
+                try:
+                    self._select(0)     # ends console mode
+                except (AlsaError, ConsoleBusy):
+                    pass
+                os.close(fd)
+            self.busy.release()
+
+    def _loop(self, s, fd, sock, send):
+        last_write = last_report = last_check = time.monotonic()
+        reported = 0
+        while True:
+            busy = bool(s.queue) or reported
+            r, _, _ = select.select([fd, sock, s.wake_r], [], [], self.PACE if busy else 5)
+            now = time.monotonic()
+            if sock in r:               # nothing more is expected: closed
+                return
+            if s.wake_r in r:
+                os.read(s.wake_r, 4096)
+            if s.taken:
+                return send({"closed": "taken over by another window"})
+            if fd in r:
+                data = os.read(fd, 4096)
+                if data:
+                    send({"data": base64.b64encode(data).decode()})
+            with s.lock:
+                if s.clear:
+                    s.clear = False
+                    termios.tcflush(fd, termios.TCOFLUSH)
+                waiting = struct.unpack("i", fcntl.ioctl(fd, termios.TIOCOUTQ, bytes(4)))[0]
+                if s.queue and not waiting and now - last_write >= self.PACE:
+                    n = os.write(fd, s.queue[:1])
+                    del s.queue[:n]
+                    last_write = now
+                pending = len(s.queue) + waiting
+            if pending < self.REPORT_MIN:
+                pending = 0
+            if pending != reported and (not pending or now - last_report >= 0.25):
+                send({"pending": pending})
+                reported, last_report = pending, now
+            if now - last_check >= 5:
+                last_check = now
+                if self._selected() != [s.channel + 1]:
+                    return send({"closed": "the console was switched off or to another channel"})
+                send({})
+
+
+# --------------------------------------------------------------------------
 # HTTP
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "aes42hat-web"
     card = None                         # set in main()
+    console = None
 
     def log_message(self, fmt, *args):
         if self.server.verbose:
@@ -475,6 +654,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         url = urlsplit(self.path)
+        if url.path in ("/api/console", "/api/console/input"):
+            return self._console(url.path.endswith("input"))
         parts = url.path.strip("/").split("/")
         if len(parts) != 3 or parts[:2] != ["api", "controls"] or not parts[2].isdigit():
             return self._error(404, "not found")
@@ -491,6 +672,52 @@ class Handler(BaseHTTPRequestHandler):
             self._error(400, str(e))
         except AlsaError as e:
             self._error(409 if e.errno in (errno.EBUSY, errno.EPERM) else 503, str(e))
+
+    # PUT rather than POST, so that pages of other sites can't use it
+    def _console(self, is_input):
+        started = False
+
+        def start():
+            nonlocal started
+            started = True
+            self.connection.settimeout(10)
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+        def send(obj):
+            self.wfile.write(json.dumps(obj).encode() + b"\n")
+
+        try:
+            if self.card.read_only:
+                raise PermissionError("the server runs read-only")
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+            if is_input:
+                self.console.input(body["session"], base64.b64decode(body.get("data", "")), bool(body.get("clear")))
+                return self._json({})
+            channel = body["channel"]
+            if channel not in (0, 1, 2, 3):
+                raise ValueError("no such channel")
+            self.console.run(channel, bool(body.get("takeover")), self.connection, start, send)
+        except Exception as e:
+            if started:                 # the answer can only say it in a line
+                try:
+                    if not isinstance(e, (BrokenPipeError, ConnectionResetError, TimeoutError)):
+                        send({"closed": str(e)})
+                except OSError:
+                    pass
+                return
+            if isinstance(e, (AlsaError, ConsoleBusy)):
+                return self._error(503 if isinstance(e, AlsaError) else 409, str(e))
+            if isinstance(e, PermissionError):
+                return self._error(403, str(e))
+            if isinstance(e, KeyError):
+                return self._error(404 if is_input else 400, "no such session" if is_input else "channel missing")
+            if isinstance(e, (ValueError, TypeError)):
+                return self._error(400, str(e))
+            raise
 
     def _events(self):
         self.send_response(200)
@@ -540,11 +767,13 @@ def main():
     ap.add_argument("--card", default="AES42HAT", help="ALSA card (default AES42HAT)")
     ap.add_argument("--bind", default="0.0.0.0", help="address to listen on (default all, 0.0.0.0)")
     ap.add_argument("--port", type=int, default=8042, help="port (default 8042)")
+    ap.add_argument("--tty", default="/dev/ttyAMA0", help="UART to the controller, for the microphone console")
     ap.add_argument("--read-only", action="store_true", help="refuse writes")
     ap.add_argument("-v", "--verbose", action="store_true", help="log requests")
     args = ap.parse_args()
     mimetypes.add_type("text/javascript", ".js")
     Handler.card = Card(args.card, args.read_only)
+    Handler.console = Console(Handler.card, args.tty)
     srv = Server((args.bind, args.port), Handler)
     srv.verbose = args.verbose
     print(f"aes42hat-web: card {args.card}, http://{args.bind}:{args.port}/"

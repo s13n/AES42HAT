@@ -73,6 +73,7 @@ clock.
 | `AES x Phantom Voltage` | 0.1 V; reading it clears the channel's phantom fault service request |
 | `AES x User Data` | user bits of the latest block received, 24 bytes of the left and 24 of the right subchannel; AES42 microphones send their status there in several pages, one per block (read only) |
 | `AES x Remote Command` | sends up to 4 AES42 remote commands once: 8 bytes, pairs of command and data byte (AES42 annex A), unused pairs `0xff 0xff`; needs phantom power and `Mode 2`. Write only, so `alsactl` doesn't save and repeat them |
+| `Console Channel` | `Off`, `AES A`..`AES D`: the microphone whose console (SCHOEPS console mode) is on the UART (`/dev/ttyAMA0`); `Off` ends console mode |
 | `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D, see "Transmitted channel status" |
 | `IEC958 Right Capture Default` / `IEC958 Right Playback Default`, index 0..3 | the same for the right subchannel |
 | `IEC958 Subchannel Link Playback Switch`, index 0..3 | transmit the same channel status on both subchannels (default on) |

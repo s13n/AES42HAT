@@ -250,12 +250,23 @@ function openUd(ch) {
   $("#udset").dataset.key = "";
   const dlg = $("#ud");
   $(".letter", dlg).textContent = LETTERS[ch];
+  $(".console", dlg).hidden = true;
+  $(".console", dlg).onclick = () => openConsole(ch);
   $(".close", dlg).onclick = () => dlg.close();
   dlg.onclick = ev => { if (ev.target === dlg) dlg.close(); };     // click outside
   dlg.onclose = () => { ud = null; };
   renderUd();
   dlg.showModal();
   sampleUd(ud);
+}
+
+// The microphone's console has a window of its own. One already open for the
+// channel is brought to the front, not loaded again.
+function openConsole(ch) {
+  const w = window.open("", `aes42console${LETTERS[ch]}`, "width=860,height=540");
+  if (!w) return toast("the browser blocked the console window");
+  if (!w.location.pathname.endsWith("/console.html")) w.location = new URL(`console.html?ch=${LETTERS[ch]}`, location.href);
+  w.focus();
 }
 
 async function sampleUd(session) {
@@ -362,6 +373,10 @@ function renderSettings() {
   const on = !!ctl(`AES ${LETTERS[ud.ch]} Phantom Power Switch`)?.value?.[0];
   const mode2 = ctl(`AES ${LETTERS[ud.ch]} Remote Mode`)?.value?.[0] === 0;
   const why = readOnly ? "The server is read-only." : !on ? "Needs phantom power." : !mode2 ? "Needs remote control mode 2." : "";
+  const con = $("#ud .console");
+  con.hidden = !AES42.hasConsole(status);
+  con.disabled = !!why || !ctl("Console Channel");
+  con.title = why || (ctl("Console Channel") ? "" : "needs a newer driver");
   $("#udsetnote").textContent = why || "Changes are sent at once. “Not reported”: the microphone doesn’t report this setting; shown is what was last set here.";
   for (const s of AES42.SETTINGS) {
     const e = $(`[data-setting="${s.id}"]`, sec);

@@ -147,11 +147,14 @@ const AES42 = (() => {
   // the 8 bytes for the driver's control: up to 4 pairs of command and data byte
   const packet = pairs => pairs.flat().map(x => x.toString(16).padStart(2, "0")).join("").padEnd(16, "f");
 
+  // SCHOEPS console mode supported (page 0)
+  const hasConsole = b => !!(b[5] & 0x40);
+
   // title and rows of a page, without the common flags
   function page(b) {
     const p = pageOf(b);
     return {title: PAGES[p], rows: [status, identification, revisions, reserved][p](b)};
   }
 
-  return {pageOf, keyOf, common, page, SETTINGS, ACTIONS, getField, setField, optionsOf, packet};
+  return {pageOf, keyOf, common, page, SETTINGS, ACTIONS, getField, setField, optionsOf, packet, hasConsole};
 })();
