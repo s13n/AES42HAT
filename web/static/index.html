@@ -26,6 +26,45 @@
     </div>
   </section>
 
+  <section class="panel">
+    <details id="txcs">
+      <summary><h2>Transmitted channel status</h2> <span class="muted">common to all channels</span> <span id="txnote"></span></summary>
+      <form id="txform">
+        <div class="txgrid">
+          <fieldset>
+            <legend>Set here</legend>
+            <label><span>Format</span><select name="pro"><option value="1">professional (AES3)</option><option value="0">consumer (IEC 60958-3)</option></select></label>
+            <label class="pro"><span>Data</span><select name="nonpcm"><option value="0">linear PCM</option><option value="1">non-PCM</option></select></label>
+            <label class="pro"><span>Emphasis</span><select name="emphasis"></select></label>
+            <label class="pro"><span>Channel mode</span><select name="chmode"></select></label>
+            <label class="pro"><span>User bits</span><select name="userbits"></select></label>
+            <label class="pro"><span>Alignment</span><select name="align"></select></label>
+            <label class="pro"><span>Reference signal</span><select name="dars"></select></label>
+            <label class="pro"><span>Channel number</span><input name="chnum" type="number" min="1" max="128"></label>
+            <label class="pro"><span>Origin</span><input name="origin" maxlength="4" spellcheck="false"></label>
+            <label class="pro"><span>Destination</span><input name="dest" maxlength="4" spellcheck="false"></label>
+          </fieldset>
+          <fieldset>
+            <legend>Set by driver and controller</legend>
+            <dl>
+              <dt>Sampling freq.</dt><dd><output name="fs"></output></dd>
+              <dt>Word length</dt><dd><output name="wl"></output></dd>
+              <dt>CRCC</dt><dd><output name="crcc"></output></dd>
+              <dt>Channels</dt><dd><output name="same"></output></dd>
+            </dl>
+            <p class="muted small">The driver keeps the sampling frequency with the rate in effect and the
+              word length with the playback stream; the controller enters the CRCC. Apply writes the
+              parameter set to all four channels.</p>
+          </fieldset>
+        </div>
+        <div class="buttons">
+          <button type="button" name="prodefault">Professional default</button>
+          <button type="submit">Apply to all channels</button>
+        </div>
+      </form>
+    </details>
+  </section>
+
   <section id="channels"></section>
 
   <section class="panel">
@@ -62,34 +101,8 @@
       <dt>Mic sync (mode 2)</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Mic Sync Switch"><span></span></label></dd>
     </dl>
 
-    <h3>Channel status</h3>
-    <div class="cs">
-      <div class="csblock">
-        <h4>Received</h4>
-        <dl class="csdl" data-cs="IEC958 Capture Default"></dl>
-      </div>
-      <div class="csblock">
-        <h4>Transmitted</h4>
-        <dl class="csdl" data-cs="IEC958 Playback Default"></dl>
-        <details class="csedit">
-          <summary>Edit</summary>
-          <form>
-            <label><span>Format</span><select name="pro"><option value="1">professional (AES3)</option><option value="0">consumer (IEC 60958-3)</option></select></label>
-            <label><span>Emphasis</span><select name="emphasis"></select></label>
-            <label><span>Channel mode</span><select name="chmode"></select></label>
-            <label><span>User bits</span><select name="userbits"></select></label>
-            <label><span>Alignment</span><select name="align"></select></label>
-            <label><span>Origin</span><input name="origin" maxlength="4" spellcheck="false"></label>
-            <label><span>Destination</span><input name="dest" maxlength="4" spellcheck="false"></label>
-            <p class="muted small">Sampling frequency and word length are set by the driver, the CRCC by the controller.</p>
-            <div class="buttons">
-              <button type="button" name="prodefault">Professional default</button>
-              <button type="submit">Apply</button>
-            </div>
-          </form>
-        </details>
-      </div>
-    </div>
+    <h3>Received channel status</h3>
+    <dl class="csdl" data-cs="IEC958 Capture Default"></dl>
   </article>
 </template>
 

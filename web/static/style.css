@@ -139,15 +139,21 @@ select:disabled, input:disabled, button:disabled { opacity: 0.5; cursor: default
 .switch input:checked + span::before { transform: translateX(16px); }
 .switch input:disabled + span { opacity: 0.5; cursor: default; }
 
-.cs { display: grid; gap: 12px; }
 .csdl { font-size: 13px; }
+#txcs summary { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+#txcs summary::before { content: "▸"; color: var(--muted); }
+#txcs[open] summary::before { content: "▾"; }
+#txnote { font-size: 13px; }
+.txgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-top: 12px; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0; padding: 10px 14px; display: grid; gap: 6px; align-content: start; }
+legend { color: var(--muted); font-size: 12px; padding: 0 4px; }
+#txform label { display: grid; grid-template-columns: 130px 1fr; align-items: center; gap: 8px; font-size: 13px; }
+#txform label span { color: var(--muted); }
+#txform label > select, #txform label > input { width: 100%; min-width: 0; }
+#txform label.disabled span { opacity: 0.5; }
+#txform dl { font-size: 13px; }
+#txform .buttons { margin-top: 12px; }
 .csdl.stale dd:not(.warn) { opacity: 0.55; }
-.csedit { margin-top: 8px; }
-.csedit summary { cursor: pointer; color: var(--accent); font-size: 13px; }
-.csedit form { display: grid; gap: 6px; margin-top: 8px; }
-.csedit label { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 8px; font-size: 13px; }
-.csedit label span { color: var(--muted); }
-.csedit label > select, .csedit label > input { width: 100%; min-width: 0; }
 .channel { min-width: 0; }
 .buttons { display: flex; gap: 8px; justify-content: flex-end; }
 

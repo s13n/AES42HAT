@@ -1,11 +1,19 @@
 # AES42HAT web interface
 
 A browser interface for the card's ALSA controls: clock source and rates,
-per channel the input state (signal, deviation, frequency lock, SRC bypass,
-capture path), the AES42 microphone functions (phantom power and voltage,
-remote control mode, mode 2 sync), the received and transmitted channel
-status decoded, editing of the transmitted channel status, and a raw table
-of all control elements.
+the transmitted channel status, per channel the input state (signal,
+deviation, frequency lock, SRC bypass, capture path), the AES42 microphone
+functions (phantom power and voltage, remote control mode, mode 2 sync) and
+the received channel status decoded, and a raw table of all control
+elements.
+
+The four transmitters share the transmit clock, so the transmitted channel
+status is one parameter set (collapsed panel below the clock): opened, it
+shows all fields, the ones set by the user editable, sampling frequency and
+word length (driver) and CRCC (controller) as information. Apply writes it
+to all four channels; channel A is the reference, and channels that differ
+from it (e.g. after `iecset` on one index) are reported in the panel's
+title.
 
 The Pi side (`aes42hat-web`, Python standard library, ALSA through ctypes on
 libasound) only serves ALSA's raw view; the presentation is the browser's

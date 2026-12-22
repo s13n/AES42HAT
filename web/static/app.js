@@ -58,14 +58,26 @@ function buildChannels() {
       el.dataset.ch = ch;
     }
     for (const el of $$("[data-cs]", node)) el.dataset.ch = ch;
-    const form = $(".csedit form", node);
-    form.dataset.ch = ch;
-    fillSelect(form.emphasis, AES3.options("emphasis"));
-    fillSelect(form.chmode, AES3.options("chmode"));
-    fillSelect(form.userbits, AES3.options("userbits"));
-    fillSelect(form.align, AES3.options("align"));
     host.appendChild(node);
   });
+}
+
+function buildTxForm() {
+  const form = $("#txform");
+  fillSelect(form.emphasis, AES3.options("emphasis"));
+  fillSelect(form.chmode, AES3.options("chmode"));
+  fillSelect(form.userbits, AES3.options("userbits"));
+  fillSelect(form.align, AES3.options("align"));
+  fillSelect(form.dars, AES3.options("dars"));
+  form.pro.onchange = () => proFields(form);
+  form.onsubmit = ev => { ev.preventDefault(); applyTx(); };
+  form.prodefault.onclick = () => applyTx(AES3.proDefault());
+}
+
+function proFields(form) {
+  const pro = form.pro.value === "1";
+  for (const l of $$("label.pro", form)) l.classList.toggle("disabled", !pro);
+  for (const e of $$("label.pro select, label.pro input", form)) e.disabled = readOnly || !pro;
 }
 
 function fillSelect(sel, entries) {
@@ -92,11 +104,9 @@ function bind() {
       el.onchange = () => write(c.numid, [el.checked]);
     }
   }
-  for (const form of $$(".csedit form")) {
-    form.onsubmit = ev => { ev.preventDefault(); applyCs(form); };
-    form.prodefault.onclick = () => applyCs(form, AES3.proDefault());
-    $$("input, select, button", form).forEach(e => { e.disabled = readOnly; });
-  }
+  const form = $("#txform");
+  $$("input, select, button", form).forEach(e => { e.disabled = readOnly; });
+  proFields(form);
 }
 
 function render(numid) {
@@ -115,12 +125,13 @@ function render(numid) {
   }
   // dependants
   if (/^AES . Phantom Power Switch$/.test(c.name)) render(ctl(c.name.replace("Power Switch", "Voltage"))?.numid);
-  if (c.type === "IEC958" && /Default$/.test(c.name)) renderCs(c);
+  if (c.name === "IEC958 Capture Default") renderCs(c);
+  if (c.name === "IEC958 Playback Default" || c.name === "Sample Rate") renderTx();
   if (/^AES . Signal$/.test(c.name)) {
     const cs = ctl("IEC958 Capture Default", LETTERS.indexOf(c.name[4]));
     if (cs) renderCs(cs);
   }
-  if (c.name === "Sample Rate") for (const k of controls.values()) if (k.type === "IEC958" && /Default$/.test(k.name)) renderCs(k);
+  if (c.name === "Sample Rate") for (const k of controls.values()) if (k.name === "IEC958 Capture Default") renderCs(k);
   renderRaw(c);
 }
 
@@ -142,40 +153,70 @@ function renderCs(c) {
   dl.innerHTML = (stale && !d?.empty ? `<dt></dt><dd class="warn">no signal: last block received</dd>` : "")
     + AES3.rows(d, sampleRateHz()).map(([k, v, s]) =>
       `<dt>${escapeHtml(k)}</dt><dd class="${s}">${escapeHtml(v)}</dd>`).join("");
-  if (c.name === "IEC958 Playback Default") fillCsForm(c.index, b);
 }
 
-function fillCsForm(ch, b) {
-  const form = $(`.csedit form[data-ch="${ch}"]`);
-  if (!form || form.contains(document.activeElement)) return;
+// transmitted channel status: one parameter set for the four channels,
+// which share the transmit clock; channel A is the reference
+const txControls = () => LETTERS.map((_, i) => ctl("IEC958 Playback Default", i)).filter(Boolean);
+
+function renderTx() {
+  const form = $("#txform"), cs = txControls();
+  if (!cs.length || cs.some(c => c.value == null)) return;
+  const blocks = cs.map(c => AES3.fromHex(c.value));
+  const b = blocks[0], d = AES3.decode(b);
+  // bytes 0..22; byte 23 is the CRCC, which follows them
+  const differ = blocks.map((x, i) => x.slice(0, 23).some((v, k) => v !== b[k]) ? LETTERS[i] : null).filter(Boolean);
+  const crcBad = blocks.some(x => (x[0] & 1) && AES3.crcc(x) !== x[23]);
+  const notes = [];
+  const differText = `${differ.length > 1 ? "channels" : "channel"} ${differ.join(", ")} ${differ.length > 1 ? "differ" : "differs"} from A`;
+  if (differ.length) notes.push(lamp("warn", differText));
+  if (d && !d.empty && !d.professional) notes.push(lamp("warn", "consumer format"));
+  if (d?.empty) notes.push(lamp("warn", "all zero"));
+  if (crcBad) notes.push(lamp("bad", "CRCC wrong"));
+  $("#txnote").innerHTML = notes.join(" ");
+
+  form.fs.value = d?.fs ?? "—";
+  form.wl.value = d?.professional ? `${d.wordlength} (${d.aux})` : "—";
+  form.crcc.innerHTML = !d?.professional ? "—" : crcBad ? lamp("bad", "wrong") : lamp("ok", `ok (A: 0x${b[23].toString(16).padStart(2, "0").toUpperCase()})`);
+  form.same.innerHTML = differ.length ? lamp("warn", differText) : lamp("ok", "identical");
+  if (form.contains(document.activeElement)) return;
   form.pro.value = b[0] & 1 ? "1" : "0";
+  form.nonpcm.value = b[0] & 2 ? "1" : "0";
   form.emphasis.value = AES3.key(b[0], 2, 3);
   form.chmode.value = AES3.key(b[1], 0, 4);
   form.userbits.value = AES3.key(b[1], 4, 4);
   form.align.value = AES3.key(b[2], 6, 2);
+  form.dars.value = AES3.key(b[4], 0, 2);
+  form.chnum.value = (b[3] & 0x80 ? b[3] & 0x0f : b[3] & 0x7f) + 1;
   form.origin.value = AES3.ascii(b.slice(6, 10));
   form.dest.value = AES3.ascii(b.slice(10, 14));
+  proFields(form);
 }
 
-async function applyCs(form, bytes) {
-  const c = ctl("IEC958 Playback Default", Number(form.dataset.ch));
-  if (!c) return;
+async function applyTx(bytes) {
+  const form = $("#txform"), cs = txControls();
+  if (!cs.length) return;
   let b = bytes;
   if (!b) {
-    b = AES3.fromHex(c.value);
     if (form.pro.value === "1") {
+      b = AES3.fromHex(cs[0].value);
       if (!(b[0] & 1)) b = AES3.proDefault();
+      b[0] = (b[0] & ~2) | (form.nonpcm.value === "1" ? 2 : 0);
       AES3.setField(b, 0, 2, form.emphasis.value || "001");
       AES3.setField(b, 1, 0, form.chmode.value || "0000");
       AES3.setField(b, 1, 4, form.userbits.value || "0000");
       AES3.setField(b, 2, 6, form.align.value || "00");
+      AES3.setField(b, 4, 0, form.dars.value || "00");
+      const n = Math.min(128, Math.max(1, Number(form.chnum.value) || 1));
+      b[3] = (n - 1) & 0x7f;        // channel number, undefined multichannel mode
       AES3.setAscii(b, 6, form.origin.value);
       AES3.setAscii(b, 10, form.dest.value);
     } else {
       b = new Uint8Array(24);       // consumer: zero, the driver enters the sampling frequency
     }
   }
-  await write(c.numid, AES3.toHex(b));
+  document.activeElement?.blur();
+  for (const c of cs) await write(c.numid, AES3.toHex(b));
 }
 
 // raw table of all controls
@@ -303,5 +344,6 @@ function toast(msg) {
 }
 
 buildChannels();
+buildTxForm();
 events();
 poll();
