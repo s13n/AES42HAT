@@ -46,7 +46,10 @@
  * sample width of the playback stream; in consumer format (byte 0 bit 0
  * clear) it keeps byte 3 bits 0..3 and 7 instead. "IEC958 Playback Default"
  * sets the other fields ("IEC958 Playback Con Mask" / "Pro Mask" show
- * which). The controller enters the CRCC (byte 23) from
+ * which), for both subchannels while "IEC958 Subchannel Link Playback
+ * Switch" is on (default), else for the left one, and "IEC958 Right Playback
+ * Default" for the right one. "IEC958 Right Capture Default" is the received
+ * channel status of the right subchannel. The controller enters the CRCC (byte 23) from
  * firmware 7 on. At unbind the driver sets it back to zero, as the
  * controller leaves it, so the transmitted signal shows whether the driver
  * is in control.
@@ -207,9 +210,12 @@ struct aes42hat {
 	bool meas_seen;
 	struct snd_card *card;
 	struct delayed_work rx_work;	/* SRC bypass policy, while the component is probed */
-	u8 tx_cs[AES42HAT_CHANNELS][24];	/* transmitted channel status, ALSA bit order */
-	u8 tx_sent[AES42HAT_CHANNELS][24];	/* as last written to the controller */
+	/* transmitted channel status, ALSA bit order; [0] left, [1] right subchannel */
+	u8 tx_cs[AES42HAT_CHANNELS][2][24];
+	u8 tx_sent[AES42HAT_CHANNELS][2][24];	/* as last written to the controller */
 	bool tx_valid[AES42HAT_CHANNELS];	/* tx_sent is valid */
+	bool tx_link[AES42HAT_CHANNELS];	/* both subchannels from tx_cs[ch][0] */
+	struct snd_kcontrol *kc_tx_right[AES42HAT_CHANNELS];	/* for change notifications */
 	unsigned int tx_width;		/* sample width of the playback stream, 0 unknown */
 };
 
@@ -872,7 +878,8 @@ static void src_page0(struct aes42hat *hat, int ch)
 	i2c_transfer(hat->ctl->adapter, &m, 1);
 }
 
-static int src_cs_read(struct aes42hat *hat, int ch, u8 page, u8 *status)
+/* Channel status of one subchannel (0 left, 1 right) of page 1 or 2. */
+static int src_cs_read(struct aes42hat *hat, int ch, u8 page, int sub, u8 *status)
 {
 	u8 sel[2] = { SRC_PAGE, page }, reg = SRC_INC | 0x00, buf[48];
 	struct i2c_msg m0 = { .addr = SRC_ADDR(ch), .len = 2, .buf = sel };
@@ -891,11 +898,12 @@ static int src_cs_read(struct aes42hat *hat, int ch, u8 page, u8 *status)
 	if (ret != 2)
 		return -EIO;
 	for (i = 0; i < 24; i++)
-		status[i] = bitrev8(buf[2 * i]);	/* left subchannel */
+		status[i] = bitrev8(buf[2 * i + sub]);
 	return 0;
 }
 
-static int src_cs_write(struct aes42hat *hat, int ch, const u8 *status)
+/* Transmit channel status, left and right subchannel. */
+static int src_cs_write(struct aes42hat *hat, int ch, const u8 *left, const u8 *right)
 {
 	u8 sel[2] = { SRC_PAGE, 2 }, buf[1 + 48];
 	struct i2c_msg m0 = { .addr = SRC_ADDR(ch), .len = 2, .buf = sel };
@@ -903,8 +911,10 @@ static int src_cs_write(struct aes42hat *hat, int ch, const u8 *status)
 	int ret, i;
 
 	buf[0] = SRC_INC | 0x00;
-	for (i = 0; i < 24; i++)
-		buf[1 + 2 * i] = buf[2 + 2 * i] = bitrev8(status[i]);	/* both subchannels */
+	for (i = 0; i < 24; i++) {
+		buf[1 + 2 * i] = bitrev8(left[i]);
+		buf[2 + 2 * i] = bitrev8(right[i]);
+	}
 	ret = i2c_transfer(hat->ctl->adapter, &m0, 1);
 	if (ret == 1)
 		ret = i2c_transfer(hat->ctl->adapter, &m1, 1);
@@ -997,19 +1007,22 @@ static void aes42hat_cs_sync(struct aes42hat *hat)
 	int ch, ret;
 
 	for (ch = 0; ch < AES42HAT_CHANNELS; ch++) {
-		u8 *cs = hat->tx_cs[ch];
+		u8 (*cs)[24] = hat->tx_cs[ch];
 
-		cs_fill(cs, hat->rate, hat->tx_width);
-		if (hat->tx_valid[ch] && !memcmp(cs, hat->tx_sent[ch], 24))
+		if (hat->tx_link[ch])
+			memcpy(cs[1], cs[0], 24);
+		cs_fill(cs[0], hat->rate, hat->tx_width);
+		cs_fill(cs[1], hat->rate, hat->tx_width);
+		if (hat->tx_valid[ch] && !memcmp(cs, hat->tx_sent[ch], sizeof(hat->tx_sent[ch])))
 			continue;
-		ret = src_cs_write(hat, ch, cs);
+		ret = src_cs_write(hat, ch, cs[0], cs[1]);
 		if (ret) {
 			dev_warn(&hat->ctl->dev, "channel %c: channel status not written: %d\n",
 				 'A' + ch, ret);
 			hat->tx_valid[ch] = false;
 			continue;
 		}
-		memcpy(hat->tx_sent[ch], cs, 24);
+		memcpy(hat->tx_sent[ch], cs, sizeof(hat->tx_sent[ch]));
 		hat->tx_valid[ch] = true;
 	}
 }
@@ -1022,7 +1035,7 @@ static void aes42hat_cs_clear_action(void *data)
 	int ch;
 
 	for (ch = 0; ch < AES42HAT_CHANNELS; ch++)
-		src_cs_write(hat, ch, zero);
+		src_cs_write(hat, ch, zero, zero);
 }
 
 static int aes42hat_iec958_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
@@ -1039,32 +1052,81 @@ static int aes42hat_iec958_get(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	int ret;
 
 	mutex_lock(&hat->lock);
-	ret = src_cs_read(hat, PV_CH(pv), PV_X(pv), uc->value.iec958.status);
+	ret = src_cs_read(hat, PV_CH(pv), PV_X(pv) & 0x0f, PV_X(pv) >> 4, uc->value.iec958.status);
 	mutex_unlock(&hat->lock);
 	return ret;
 }
 
+#define CS_RIGHT		0x10	/* private value: right subchannel */
+
+/* The right playback channel status changed by other means than its put. */
+static void notify_tx_right(struct aes42hat *hat, int ch)
+{
+	if (hat->card && hat->kc_tx_right[ch])
+		snd_ctl_notify(hat->card, SNDRV_CTL_EVENT_MASK_VALUE, &hat->kc_tx_right[ch]->id);
+}
+
 /*
- * Playback: the driver's fields (sampling frequency, word length) stay as
- * the driver keeps them, the rest is taken over. Byte 23 is the
- * controller's (CRCC) and doesn't count as a change.
+ * Playback, "IEC958 Playback Default" (left subchannel, both while linked)
+ * and "IEC958 Right Playback Default" (right subchannel): the driver's
+ * fields (sampling frequency, word length) stay as the driver keeps them,
+ * the rest is taken over. Byte 23 is the controller's (CRCC) and doesn't
+ * count as a change. While the subchannels are linked, the right one only
+ * accepts its value as it is (alsactl restore), anything else is -EPERM.
  */
 static int aes42hat_iec958_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
 	struct aes42hat *hat = kctl_hat(kcontrol);
 	int ch = PV_CH(kcontrol->private_value);
-	u8 cs[24];
+	int sub = PV_X(kcontrol->private_value) & CS_RIGHT ? 1 : 0;
+	u8 cs[24], *cur = hat->tx_cs[ch][sub];
 	int changed;
 
 	memcpy(cs, uc->value.iec958.status, sizeof(cs));
 	mutex_lock(&hat->lock);
 	cs_fill(cs, hat->rate, hat->tx_width);
-	cs[23] = hat->tx_cs[ch][23];
-	changed = memcmp(cs, hat->tx_cs[ch], sizeof(cs)) != 0;
-	memcpy(hat->tx_cs[ch], cs, sizeof(cs));
+	cs[23] = cur[23];
+	changed = memcmp(cs, cur, sizeof(cs)) != 0;
+	if (sub && hat->tx_link[ch] && changed) {
+		mutex_unlock(&hat->lock);
+		return -EPERM;
+	}
+	memcpy(cur, cs, sizeof(cs));
 	aes42hat_cs_sync(hat);
 	mutex_unlock(&hat->lock);
+	if (changed && !sub && hat->tx_link[ch])
+		notify_tx_right(hat, ch);
 	return hat->tx_valid[ch] ? changed : -EIO;
+}
+
+/* "IEC958 Subchannel Link Playback Switch": both subchannels alike. */
+static int aes42hat_link_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+
+	uc->value.integer.value[0] = hat->tx_link[PV_CH(kcontrol->private_value)];
+	return 0;
+}
+
+static int aes42hat_link_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	int ch = PV_CH(kcontrol->private_value);
+	bool link = uc->value.integer.value[0], right_changed;
+
+	mutex_lock(&hat->lock);
+	if (link == hat->tx_link[ch]) {
+		mutex_unlock(&hat->lock);
+		return 0;
+	}
+	/* unlinking starts the right subchannel from the left one */
+	right_changed = link && memcmp(hat->tx_cs[ch][1], hat->tx_cs[ch][0], 24);
+	hat->tx_link[ch] = link;
+	aes42hat_cs_sync(hat);
+	mutex_unlock(&hat->lock);
+	if (right_changed)
+		notify_tx_right(hat, ch);
+	return 1;
 }
 
 /*
@@ -1113,15 +1175,33 @@ static int aes42hat_iec958_mask_get(struct snd_kcontrol *kcontrol, struct snd_ct
 	  .get = aes42hat_vphantom_get, .private_value = CH_PV(ch, 0) }
 
 /* IEC958 controls with index = channel; ASoC would reset the index to 0. */
+/*
+ * Per channel: received channel status of the left and right subchannel,
+ * the subchannel link (before the right playback control, so that alsactl
+ * restores it first), transmitted channel status left (both while linked)
+ * and right, masks.
+ */
 #define AES42HAT_IEC958_CONTROLS(ch)							\
 	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
 	  .name = SNDRV_CTL_NAME_IEC958("", CAPTURE, DEFAULT), .index = ch,		\
 	  .access = RO_VOLATILE, .info = aes42hat_iec958_info,				\
 	  .get = aes42hat_iec958_get, .private_value = CH_PV(ch, 1) },			\
 	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
+	  .name = SNDRV_CTL_NAME_IEC958("Right ", CAPTURE, DEFAULT), .index = ch,		\
+	  .access = RO_VOLATILE, .info = aes42hat_iec958_info,				\
+	  .get = aes42hat_iec958_get, .private_value = CH_PV(ch, 1 | CS_RIGHT) },	\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
+	  .name = SNDRV_CTL_NAME_IEC958("Subchannel Link ", PLAYBACK, SWITCH), .index = ch,	\
+	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_link_get,			\
+	  .put = aes42hat_link_put, .private_value = CH_PV(ch, 0) },			\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
 	  .name = SNDRV_CTL_NAME_IEC958("", PLAYBACK, DEFAULT), .index = ch,		\
 	  .info = aes42hat_iec958_info, .get = aes42hat_iec958_get,			\
 	  .put = aes42hat_iec958_put, .private_value = CH_PV(ch, 2) },			\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
+	  .name = SNDRV_CTL_NAME_IEC958("Right ", PLAYBACK, DEFAULT), .index = ch,	\
+	  .info = aes42hat_iec958_info, .get = aes42hat_iec958_get,			\
+	  .put = aes42hat_iec958_put, .private_value = CH_PV(ch, 2 | CS_RIGHT) },	\
 	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
 	  .name = SNDRV_CTL_NAME_IEC958("", PLAYBACK, CON_MASK), .index = ch,		\
 	  .access = SNDRV_CTL_ELEM_ACCESS_READ, .info = aes42hat_iec958_info,		\
@@ -1301,14 +1381,19 @@ static int aes42hat_component_probe(struct snd_soc_component *component)
 	int i, ret;
 
 	for (i = 0; i < ARRAY_SIZE(aes42hat_iec958_controls); i++) {
-		ret = snd_ctl_add(card, snd_ctl_new1(&aes42hat_iec958_controls[i], component));
+		const struct snd_kcontrol_new *k = &aes42hat_iec958_controls[i];
+
+		kc = snd_ctl_new1(k, component);
+		ret = snd_ctl_add(card, kc);
 		if (ret)
 			return ret;
+		if (k->put == aes42hat_iec958_put && (PV_X(k->private_value) & CS_RIGHT))
+			hat->kc_tx_right[PV_CH(k->private_value)] = kc;
 	}
+	hat->card = card;
 	if (!hat->has_rxpath)
 		return 0;
 
-	hat->card = card;
 	for (i = 0; i < ARRAY_SIZE(aes42hat_rxpath_controls); i++) {
 		struct aes42hat_rx *r = &hat->rx[i / 3];
 
@@ -1342,6 +1427,10 @@ static void aes42hat_component_remove(struct snd_soc_component *component)
 
 	if (hat->has_rxpath)
 		cancel_delayed_work_sync(&hat->rx_work);
+	mutex_lock(&hat->lock);
+	hat->card = NULL;
+	memset(hat->kc_tx_right, 0, sizeof(hat->kc_tx_right));
+	mutex_unlock(&hat->lock);
 }
 
 static SOC_ENUM_SINGLE_EXT_DECL(aes42hat_source_enum, aes42hat_source_texts);
@@ -1558,8 +1647,10 @@ static int aes42hat_probe(struct i2c_client *client)
 
 	/* Transmitted channel status: professional baseline, written with the
 	 * initial clock setup; zero again at unbind */
-	for (i = 0; i < AES42HAT_CHANNELS; i++)
-		cs_baseline(hat->tx_cs[i]);
+	for (i = 0; i < AES42HAT_CHANNELS; i++) {
+		cs_baseline(hat->tx_cs[i][0]);
+		hat->tx_link[i] = true;		/* right follows left */
+	}
 	ret = devm_add_action_or_reset(dev, aes42hat_cs_clear_action, hat);
 	if (ret)
 		return ret;

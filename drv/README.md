@@ -72,6 +72,8 @@ clock.
 | `AES x Deviation` | received rate against the transmitted one, 0.01 ppm; -32768: no signal (read only) |
 | `AES x Phantom Voltage` | 0.1 V; reading it clears the channel's phantom fault service request |
 | `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D, see "Transmitted channel status" |
+| `IEC958 Right Capture Default` / `IEC958 Right Playback Default`, index 0..3 | the same for the right subchannel |
+| `IEC958 Subchannel Link Playback Switch`, index 0..3 | transmit the same channel status on both subchannels (default on) |
 | `AES x Capture Path` | `SRC` (default): the input always through the SRC4392's sample rate converter; `Auto`: directly from the receiver while the input is synchronous (firmware 6) |
 | `AES x Frequency Lock` | the input is synchronous to the local clock (read only, change notification) |
 | `AES x SRC Bypass` | the SRC is bypassed (read only, change notification) |
@@ -96,6 +98,15 @@ the driver is in control:
   AES42HAT -n 1 ...`); a sampling frequency or word length written there is
   replaced by the driver's. `IEC958 Playback Con Mask` and `Pro Mask`
   (read only) show which bits it sets.
+- Subchannels: while `IEC958 Subchannel Link Playback Switch` is on (the
+  default), `IEC958 Playback Default` sets both subchannels. Switched off,
+  it sets the left one, and `IEC958 Right Playback Default` the right one,
+  which starts as a copy of the left. While linked, the right control shows
+  the left value and accepts only that (so `alsactl restore` passes;
+  anything else is refused with EPERM); switching the link on again copies
+  left to right. The link control comes before the right one, so `alsactl`
+  restores it first. `IEC958 Right Capture Default` is the received channel
+  status of the right subchannel. All with index 0..3 for A..D.
 - The word length codes follow AES3-2-2009, not `asoundef.h`, whose
   `IEC958_AES2_PRO_WORDLEN_20_16` means 21/17 bits in the standard and
   `IEC958_AES2_PRO_SBITS_20` 20 bits plus coordination signal.
@@ -225,10 +236,13 @@ belongs in the plugin.
   (the CMD 42 only runs at 48 kHz).
 - When the card registers again (module reload), `alsactl restore` sets
   the controls to the saved state, including phantom power.
-- After `modprobe -r` and `modprobe` the card didn't come back by itself
-  (2026-12-22, `asoc-simple-card` stayed bound without a card); unbinding
-  and binding `aes42hat-sound` at `/sys/bus/platform/drivers/asoc-simple-card`
-  brought it back. Unbinding and binding the codec alone (as `aes42hat
-  flash` does) doesn't have this problem.
+- Reloading the module: never `modprobe -r` while the card is bound. The
+  simple card keeps a pointer to the codec's DAI name, which lives in the
+  module; after unloading it dangles. Loading the new module then failed to
+  bring the card back (garbled "CODEC DAI ... not determined") or oopsed in
+  `snd_soc_find_dai()`, which blocks ASoC until a reboot (both 2026-12-22).
+  `sudo ./reload-module.sh` unbinds the card first and binds it again
+  afterwards (not tried yet; a reboot is the safe alternative). Unbinding and binding the codec alone (as `aes42hat flash`
+  does) is unaffected.
 - The word length in the transmitted channel status for 16-bit playback is
   untested (PipeWire opens the device with 32 bits).
