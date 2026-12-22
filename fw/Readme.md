@@ -1537,6 +1537,17 @@ which the CMD 42 ignores. Verified with a CMD 42: console mode is entered (the
 right subchannel's channel status then indicates IEC 62537 user data) and
 ended again, without affecting the microphone settings.
 
+A synchronization command has the lower 5 bits of its word in bits 7..3 of the
+command byte, so with the value 6 it is 0x34 as well, and ended console mode in
+the middle of a session (one in 32 commands). Since firmware 11, the value 7 is
+sent instead, a difference of one LSB of 13 bits. Verified with a CMD 42, SYNC
+set: 780 characters without a loss or restart.
+
+Characters that arrive back to back from the host are occasionally lost (4 of
+300 with a CMD 42; none when they were sent singly with pauses, or through the
+remote command buffer), cause not examined. A host program should pause after
+each character, as `web/aes42hat-web` does (10 ms).
+
 Each console sequence currently carries a single data byte, i.e. some 31
 characters per second. With longer sequences, the CMD 42 receives the bytes
 after the 16th bit of the frame (command byte and first data byte) wrongly:

@@ -68,6 +68,10 @@ void RemoteControl::sync(unsigned ch, uint8_t cmd, uint8_t data) {
     if (ch >= channels)
         return;
     auto &t = tx_[ch];
+    // With low word bits 6, direct command 3 is 0x34, which ends the CMD 42's
+    // console mode. One LSB of the 13-bit word more avoids it.
+    if (cmd == cmdConsoleEnd)
+        cmd += 1 << 3;
     arm::IrqLock lock;
     t.syncCmd = cmd;
     t.syncData = data;
