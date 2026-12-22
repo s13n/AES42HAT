@@ -220,12 +220,12 @@ indicates a hardware problem.
 
 The phantom voltage at the centre tap of each output transformer reaches the
 ADC through a divider of 48.7 kΩ and 12 kΩ (PVA..PVD), i.e. 12 V become
-2.37 V, and the range ends at about 16.7 V with VDDA = 3.3 V as reference.
+2.37 V, and the range ends at about 16.7 V with VREFP = 3.3 V as reference.
 The wake-up timer, clocked from the low power oscillator, triggers a
 measurement about once per second (measured: every 1.06 s); a handler in
 thread context converts all four channels in one software triggered sequence.
 The results are available in board control registers (channel block offset 0x03) as 8-bit values
-in units of 0.1 V. Their accuracy depends on VDDA and the resistor tolerances,
+in units of 0.1 V. Their accuracy depends on VREFP and the resistor tolerances,
 which is good enough to detect faults (measured: 10.0..10.1 V on all channels
 with phantom power on).
 
@@ -777,15 +777,34 @@ function assignments. Other pin assignments not described here are completely
 flexible through the switch matrix.
 
 The pin assignments are done such that a 2-channel hardware design can easily be
-derived as a spinoff design, with the 32-pin package of the LPC865 being
-sufficient. This means that pins `PIO0_29` and onwards are used for channels C
-and D only. Exceptions are `WCLK` (`PIO0_29`) and `BCK` (`PIO0_30`), which the
-WCLK generation needs regardless of the number of channels (see "WCLK
-generation"), so that the 32-pin package is impractical after all. It would
-suffice if `PVC` and `PVD`, which belong to channels C and D, could move to
-pins from `PIO0_29` onwards, freeing `PIO0_14` and `PIO0_23` for `BCK` and
-`WCLK`; but none of those pins has an ADC input. `PIO1_10` (SSEL1 of SPI1)
-isn't bonded out in any package and doesn't matter here.
+derived as a spinoff design, using the 32-pin package (HVQFN32) of the LPC865.
+That package brings out exactly `PIO0_0` .. `PIO0_28`. All signals of channels
+C and D are on pins from `PIO0_29` onwards, except `PVC` and `PVD` (`PIO0_14`,
+`PIO0_23`), which need ADC inputs, and none of the pins from `PIO0_29` onwards
+has one.
+
+The common signals `WCLK` (`PIO0_29`) and `BCK` (`PIO0_30`) are needed
+regardless of the number of channels (see "WCLK generation"). In the 2-channel
+variant they move to the pins freed by `PVC` and `PVD`: `BCK` to `PIO0_14`,
+`WCLK` to `PIO0_23`. The WCLK generation only uses movable functions (SPI1_SCK,
+SPI1_MISO) and the GPIO function, so any pin works. The variant thus differs
+from the 4-channel board as follows:
+
+- The firmware detects the package from DEVICE_ID in SYSCON (0xnnnn8654 for
+  HVQFN32, 0xnnnn8652 for HVQFN48, UM11607 table 86). It then assigns SPI1_SCK
+  and SPI1_MISO to `PIO0_14` and `PIO0_23`, enables only `ADC_0` and `ADC_1` in
+  PINENABLE0, and serves channels A and B only.
+- The FTM0 and FTM1 external clock inputs from `BCK` and `WCLK` aren't
+  available (only `PIO0_30` and `PIO0_29` offer them, see "FTM0 operation" and
+  "FTM1 operation"). The firmware clocks both timers internally anyway.
+- All pins of the package are taken, so the `LED` (`PIO1_7`) has none.
+- SSEL1 of SPI1 relies on the pull resistor of `PIO1_10`, which isn't bonded
+  out in either package. This is verified with the HVQFN48 only.
+- The HVQFN32 has no `VDDA` and `VSSA` pins. The ADC reference, `VREFP` and
+  `VREFN` (see "Analog input"), is available as in the HVQFN48.
+
+The variant is therefore practical, provided that the loss of the LED isn't
+considered serious.
 
 Here's the rationale behind the pin assignment:
 
@@ -874,9 +893,9 @@ The four analog signals `PVA` .. `PVD` need to be connected to one of the inputs
 of the controller's ADC. It makes most sense to use `ADC_0` .. `ADC_3`, and thus
 pins `PIO0_7`, `PIO0_6`, `PIO0_14` and `PIO0_23`.
 
-The ADC measurement is based on the external reference on pins `VDDA` and
-`VSSA`, whose accuracy depends on the switchmode regulator, i.e. it is not very
-accurate. It is only suitable for determining whether the phantom voltages are
+The ADC measurement is based on the external reference on pins `VREFP` and
+`VREFN`, which are connected to +3.3 V and ground. Its accuracy depends on the
+switchmode regulator, i.e. it is not very accurate. It is only suitable for determining whether the phantom voltages are
 approximately within the desired range. This is adequate for diagnosing faults.
 
 ### FTM0 operation
