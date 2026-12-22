@@ -129,22 +129,31 @@ whose completion indicates that the SPI bus has really finished the sequence.
 The SRC4392 is specified for SPI clocks up to 40 MHz, but its C and U buffers
 (pages 1 and 2) are slower. Accessed too fast, single bytes take the value of
 the following byte in the transfer. As left and right subchannel alternate in
-the buffers, this doesn't show while both carry the same data. Measured on all
-four chips at 48 kHz (2026-12-22), with known data in page 2, writes read back
+the buffers, this doesn't show while both carry the same data.
+
+The limit follows the frame rate: the chip apparently accesses the buffers in
+time slots of 1/64 frame, i.e. one period of BCK. Bytes must not arrive faster
+than that, and the chip select must stay asserted for up to one slot after the
+last byte of a write, else that byte is lost. The time for which the chip select
+is inactive between two transactions with the same chip doesn't matter. Measured
+on all four chips (2026-12-22), writing known data to page 2 and reading it back
 slowly over SWD:
 
-| Access | Errors | No errors |
-|---|---|---|
-| Write, bytes within a transaction | 30 MHz (0.27 µs per byte) | 20 MHz (0.4 µs) and below |
-| Write, last byte of a transaction | chip select held for 0.25 µs or less after it | 0.3 µs or more |
-| Read | 30 and 20 MHz (0.4 µs per byte) | 15 MHz (0.53 µs) and below |
+| Frame rate | 1/64 frame | Hold time after the last byte: errors / none | Time per byte: errors / none |
+|---|---|---|---|
+| 32 kHz | 0.49 µs | 0.40 / 0.47 µs | 0.40 / 0.53 µs |
+| 48 kHz | 0.33 µs | 0.25 / 0.27 µs | 0.27 / 0.40 µs |
+| 96 kHz | 0.16 µs | 0.07 / 0.13 µs | none at 0.27 µs |
+| 192 kHz | 0.08 µs | none at 0.07 µs | none at 0.27 µs |
 
-The time for which the chip select is inactive between transactions doesn't
-matter. The values suggest that the chip accesses the buffers in time slots of
-about 0.33 µs, i.e. 64 times the frame rate, but other rates have not been
-measured. The firmware therefore uses 10 MHz and a hold time of 1.5 µs
+Fast reads fail in the same way (at 48 kHz: errors at 0.4 µs per byte, none at
+0.53 µs). Gaps between the bytes (EOF and DLY.FRAME_DELAY) at 30 MHz instead of
+a lower clock left a few errors at 32 kHz, for unknown reasons.
+
+The firmware uses 10 MHz (0.8 µs per byte) and a hold time of 1.5 µs
 (DLY.POST_DELAY = 15) for writes, 7.5 MHz for reads, and 30 MHz for the control
-registers, which are not affected (module `srcbus`).
+registers, which are not affected (module `srcbus`). Verified without errors at
+32, 48 and 192 kHz.
 
 From the number of bytes, a receive block (page 1, read 0x00..0x6F, page 0) takes
 about 0.14 ms per chip, a transmit block 0.1 ms. The receive blocks of all four
