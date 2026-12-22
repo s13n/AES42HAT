@@ -1299,8 +1299,10 @@ when to bypass the SRC is the host's. The intended policy (Linux driver):
   successive measurement windows. Without the last condition, a source
   still pulling in (a microphone in mode 2) passes through the range slowly
   enough to meet it for a few windows, and the bypass flapped.
-- It is lost at the first window that fails, at an invalid phase, or when
-  RXLOCK goes away.
+- It is lost at an invalid phase, when RXLOCK goes away, or at the first window
+  with the phase outside +/-25 % of a frame or moved by more than 1/8 frame.
+  (With the limit of 1/32 frame kept while locked, a disturbance of the local
+  clock could cause needless switching.)
 - BYPASS only while frequency lock holds.
 - Switched at any time, also while the host's PCM stream runs (with the
   HAT as clock provider it runs continuously anyway), and for each channel on

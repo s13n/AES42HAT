@@ -62,9 +62,10 @@
  * "AES x SRC Bypass" (read-only, with change notifications) report the
  * state. Frequency lock: receiver locked, phase within the frame within
  * +/-25 % (AES11) and moving by at most 1/32 frame per measurement window,
- * for 4 successive windows; lost at the first window that fails. The
- * channels are independent; a switch changes the delay of the channel by
- * the SRC's group delay (5 samples measured at 48 kHz).
+ * for 4 successive windows; kept while the phase stays within that range and
+ * moves by at most 1/8 frame per window, each loss is logged. The channels
+ * are independent; a switch changes the delay of the channel by the SRC's
+ * group delay (5 samples measured at 48 kHz).
  *
  * Optional GPIOs: reset-gpios is the control processor's reset (GPIO12 on
  * the Pi, active low), released at probe; while the driver holds it, ISP
@@ -172,12 +173,14 @@ static const unsigned int aes42hat_nominal_rates[] = {
  * SRC bypass policy: frequency lock while the receiver is locked, the phase
  * within the frame stays within +/-25 % (AES11), and the phase moves by at
  * most 1/32 frame from one window to the next (a source still pulling in
- * passes through the range), for this many successive measurement windows;
- * lost at the first window that fails.
+ * passes through the range), for this many successive measurement windows.
+ * Lost at the first window without receiver lock, out of range, or with a
+ * step of more than 1/8 frame.
  */
 #define AES42HAT_FLOCK_WINDOWS	4
 #define AES42HAT_FLOCK_RANGE	16384	/* 1/65536 frame: 25 % */
-#define AES42HAT_FLOCK_STEP	2048	/* 1/65536 frame: 1/32 frame per window */
+#define AES42HAT_FLOCK_STEP	2048	/* 1/65536 frame: 1/32 frame per window, to acquire */
+#define AES42HAT_FLOCK_HOLD	8192	/* 1/65536 frame: 1/8 frame per window, to keep */
 #define AES42HAT_PHASE_WRAP	(192 * 65536)	/* the phase wraps at +/- half a block */
 #define AES42HAT_RX_POLL_MS	50
 
@@ -1354,6 +1357,7 @@ static int aes42hat_rx_eval(struct aes42hat *hat, int ch)
 {
 	struct aes42hat_rx *r = &hat->rx[ch];
 	bool lock = r->freq_lock, want, valid;
+	const char *why = NULL;
 	u8 buf[4], path;
 	int notify = 0, ret;
 	s32 step = 0;
@@ -1375,8 +1379,20 @@ static int aes42hat_rx_eval(struct aes42hat *hat, int ch)
 		else if (step < -AES42HAT_PHASE_WRAP / 2)
 			step += AES42HAT_PHASE_WRAP;
 	}
-	if (!valid || !r->prev_valid || abs(step) > AES42HAT_FLOCK_STEP ||
-	    abs(frac) > AES42HAT_FLOCK_RANGE)
+	/*
+	 * Acquiring needs a settled phase. Once locked, the source may follow
+	 * disturbances of the local clock (e.g. PTP servo under load), which
+	 * do no harm while the phase stays away from the slip zone.
+	 */
+	if (!valid)
+		why = "no receiver lock";
+	else if (!r->prev_valid)
+		why = "no previous phase";
+	else if (abs(frac) > AES42HAT_FLOCK_RANGE)
+		why = "phase out of range";
+	else if (abs(step) > (lock ? AES42HAT_FLOCK_HOLD : AES42HAT_FLOCK_STEP))
+		why = "phase step";
+	if (why)
 		r->good = 0;
 	else if (r->good < AES42HAT_FLOCK_WINDOWS)
 		r->good++;
@@ -1385,6 +1401,15 @@ static int aes42hat_rx_eval(struct aes42hat *hat, int ch)
 	r->freq_lock = r->good >= AES42HAT_FLOCK_WINDOWS;
 	if (r->freq_lock != lock)
 		notify |= 1;
+	if (lock && !r->freq_lock) {
+		if (valid)
+			dev_info_ratelimited(&hat->ctl->dev,
+					     "AES %c: frequency lock lost: %s (phase %d, step %d, 1/1000 frame)\n",
+					     'A' + ch, why, frac * 1000 / 65536, step * 1000 / 65536);
+		else
+			dev_info_ratelimited(&hat->ctl->dev, "AES %c: frequency lock lost: %s\n",
+					     'A' + ch, why);
+	}
 
 	want = r->auto_path && r->freq_lock;
 	/* also corrects the controller's state, e.g. after it was reset */

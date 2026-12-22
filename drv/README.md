@@ -157,8 +157,12 @@ frequency lock:
   next (excludes a source still pulling in),
 
 for 4 successive windows (64 blocks, 256 ms at 48 kHz; a mode 2 microphone
-ends them about every 96 ms). Frequency lock is lost at the first window
-that fails, and the SRC takes over again. The driver polls the controller
+ends them about every 96 ms). Frequency lock is lost, and the SRC takes over
+again, at the first window without receiver lock, with the phase outside
+±25 %, or with a phase step of more than 1/8 frame. The larger step allowed
+once locked lets the source follow disturbances of the local clock, such as
+the PTP servo's under CPU load, without switching. Each loss is logged in the
+kernel log with its reason, phase and step. The driver polls the controller
 every 50 ms. The channels are independent; a switch changes the delay of
 the channel by the SRC's group delay (5 samples at 48 kHz) and is reported
 by `AES x SRC Bypass`. The critical zone of the SRC4392, where samples slip,
