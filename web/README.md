@@ -24,6 +24,14 @@ The driver refuses to change the clock source while an audio stream is open.
 The page then tells which program has the card open and how to release it;
 PipeWire keeps it open even when nothing is playing.
 
+Input and output of each channel have a mute. The input's records silence, the
+output's transmits silence with the channel status and user data unchanged; it
+doesn't reach a line input that is passed on ("Output sends"), which the page
+points out. They need firmware 12 and a driver with the controls `AES x Capture
+Switch` and `AES x Playback Switch`, which are off when muted.
+
+Tooltips explain what isn't obvious from the name of a value or control.
+
 Each channel has two loopbacks. "Output sends" chooses what the output
 transmits: the playback stream (no loopback), or the channel's input, taken
 after the SRC, after the receiver (clean only if the input is synchronous) or
@@ -66,7 +74,7 @@ annex A), according to the features it reports. Changes are sent at once. The
 settings of the direct commands (preattenuation, pattern, low-cut, gain, peak
 limiter, mute) and the sampling rate are reported back, so the panel shows the
 microphone's actual state and tells if a value wasn't taken. The others show
-"not reported" until set, then the last value set in this browser window; it is
+"not reported" (switches: middle position) until set, then the last value set in this browser window; it is
 forgotten when the signal goes away. Settings that share a data byte with one
 being set (e.g. compressor attack and recovery) are sent along: with their last
 value, or their default if unknown. Reset and storing the settings in the

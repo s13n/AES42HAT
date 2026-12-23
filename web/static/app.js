@@ -74,6 +74,8 @@ function buildChannels() {
       el.dataset.ch = ch;
     }
     $(".channel", node).dataset.ch = ch;
+    // the tooltip of a name also on its value
+    for (const dt of $$("dt[title]", node)) dt.nextElementSibling.title = dt.title;
     $(".udfold", node).ontoggle = ev => {
       if (ev.target.open) renderUd(ch);
       else mics[ch].pending = {};
@@ -161,6 +163,7 @@ function bind() {
     if (!c) {
       if (el.tagName === "OUTPUT") el.innerHTML = lamp("off", "n/a");
       el.disabled = true;
+      if (el.tagName !== "OUTPUT") (el.closest("dd") ?? el).title = "Needs a newer driver or firmware";
       continue;
     }
     el.dataset.numid = c.numid;
@@ -170,7 +173,8 @@ function bind() {
       el.onchange = () => write(c.numid, [Number(el.value)]);
     } else if (el.tagName === "INPUT" && el.type === "checkbox") {
       el.disabled = readOnly || !c.access.write;
-      el.onchange = () => write(c.numid, [el.checked]);
+      // data-invert: ALSA's switches are on when not muted
+      el.onchange = () => write(c.numid, [el.checked !== ("invert" in el.dataset)]);
     }
   }
   for (const form of $$("form.txch")) {
@@ -192,7 +196,7 @@ function render(numid, force = false) {
       if (/ Remote Mode$/.test(c.name)) fillModes(el, c);
       if (force || document.activeElement !== el) el.value = c.value[0];
     } else if (el.tagName === "INPUT") {
-      el.checked = !!c.value[0];
+      el.checked = !!c.value[0] !== ("invert" in el.dataset);
     } else {
       const f = FMT[el.dataset.fmt] || FMT.enum;
       el.innerHTML = f(c, Number(el.dataset.ch));
@@ -206,12 +210,20 @@ function render(numid, force = false) {
   if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdNone(LETTERS.indexOf(c.name[4]));
   if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);
   if (/^AES . (Mic Sync Switch|Signal|Deviation|Remote Mode)$/.test(c.name)) renderSync(LETTERS.indexOf(c.name[4]));
+  if (/^AES . (Playback Switch|Transmit Source)$/.test(c.name)) renderOutNote(LETTERS.indexOf(c.name[4]));
   if (c.name === "IEC958 Capture Default") renderSync(c.index);
   if (c.name === "Sample Rate") {
     LETTERS.forEach((_, i) => { renderRx(i); renderSync(i); });
     renderTxCommon();
   }
   renderRaw(c);
+}
+
+// the transmitter's mute doesn't reach a line input passed on
+function renderOutNote(ch) {
+  const L = LETTERS[ch], sw = ctl(`AES ${L} Playback Switch`);
+  const vain = sw && !sw.value?.[0] && ctl(`AES ${L} Transmit Source`)?.value?.[0] === 3;
+  $(".outnote", panel(ch)).innerHTML = vain ? lamp("warn", "no effect on line input") : "";
 }
 
 function sampleRateHz() {
@@ -426,10 +438,13 @@ function renderSettings(m) {
     for (const s of AES42.SETTINGS) {
       const has = !!s.has(status);
       if (!has && !s.report) continue;
-      const row = document.createElement("label");
-      row.innerHTML = `<span>${escapeHtml(s.label)}</span>`;
+      const tip = [s.tip, !has ? "The microphone reports this setting, but it can't be changed by remote control."
+        : s.report || s.fromSignal ? "" : "The microphone doesn't report this setting; shown is what was last set here."].filter(Boolean).join("\n");
       let e;
-      if (!has) {
+      if (s.options === AES42.OFFON && s.id !== "comp") {
+        e = document.createElement("input");            // a switch
+        e.type = "checkbox";
+      } else if (!has) {
         e = document.createElement("output");           // reported, but not settable
       } else if (s.options) {
         e = document.createElement("select");
@@ -439,15 +454,38 @@ function renderSettings(m) {
         Object.assign(e, {type: "number", min: s.min, max: s.max, placeholder: "not reported"});
       }
       e.dataset.setting = s.id;
+      e.setAttribute("aria-label", s.label);
       e.onchange = () => changeSetting(m, s, e);
-      row.append(e);
+      let row = s.group && $(`[data-group="${s.group}"]`, fields);
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "setrow";
+        row.innerHTML = `<span>${escapeHtml(s.group ?? s.label)}</span>`;
+        if (s.group) {
+          row.dataset.group = s.group;
+          row.insertAdjacentHTML("beforeend", `<div class="switches"></div>`);
+        }
+        row.title = tip;
+        fields.append(row);
+      }
+      let field = e;
+      if (e.type === "checkbox") {
+        field = document.createElement("label");
+        field.className = "switch";
+        field.append(e, document.createElement("span"));
+      }
+      if (s.group) {
+        const item = document.createElement("span");
+        item.append(field, s.label.replace("Light ", ""));
+        $(".switches", row).append(item);
+      } else row.append(field);
       if (s.unit && has) row.append(s.unit);
-      fields.append(row);
     }
     for (const a of AES42.ACTIONS.filter(a => a.has(status))) {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = a.label;
+      b.title = a.tip;
       b.onclick = () => micAction(m, a);
       buttons.append(b);
     }
@@ -465,7 +503,7 @@ function renderSettings(m) {
   const why = readOnly ? "The server is read-only." : !on ? "Needs phantom power." : !mode2 ? "Needs remote control mode 2." : "";
   const con = $(".console", sec);
   con.disabled = !!why || !ctl("Console Channel");
-  con.title = why || (ctl("Console Channel") ? "" : "needs a newer driver");
+  con.title = why || (ctl("Console Channel") ? "Command line of the microphone, in a window of its own" : "Needs a newer driver");
   $(".udsetnote", sec).textContent = why || "Changes are sent at once. “Not reported”: the microphone doesn’t report this setting; shown is what was last set here.";
   for (const s of AES42.SETTINGS) {
     const e = $(`[data-setting="${s.id}"]`, sec);
@@ -475,7 +513,7 @@ function renderSettings(m) {
       e.textContent = s.options ? AES42.optionsOf(s, status).find(([i]) => i === v)?.[1] ?? "?" : `${v} ${s.unit ?? ""}`;
       continue;
     }
-    e.disabled = !!why;
+    e.disabled = !!why || !s.has(status);
     const p = m.pending[s.id];
     if (p) {
       if (v === p.value) delete m.pending[s.id];
@@ -485,7 +523,10 @@ function renderSettings(m) {
         toast(`${s.label}: the microphone didn't take the value`);
       }
     }
-    if (document.activeElement !== e || p) e.value = v ?? "";
+    if (e.type === "checkbox") {
+      e.checked = !!v;
+      e.indeterminate = v == null;          // not reported and not set yet
+    } else if (document.activeElement !== e || p) e.value = v ?? "";
   }
 }
 
@@ -495,9 +536,13 @@ async function sendRemote(m, ...pairs) {
 
 async function changeSetting(m, s, e) {
   const status = m.pages.get("0").block, max = (1 << s.bits) - 1;
-  if (e.value === "") return renderSettings(m);
-  const v = Math.min(s.max ?? max, Math.max(s.min ?? 0, Math.round(Number(e.value)) || 0));
-  e.value = v;
+  let v;
+  if (e.type === "checkbox") v = Number(e.checked);
+  else {
+    if (e.value === "") return renderSettings(m);
+    v = Math.min(s.max ?? max, Math.max(s.min ?? 0, Math.round(Number(e.value)) || 0));
+    e.value = v;
+  }
   // the other fields of the same data byte stay as they are: as just set, as
   // reported, or else at their defaults (0)
   const waiting = AES42.SETTINGS.filter(o => o.cmd === s.cmd && m.pending[o.id]);
@@ -509,9 +554,13 @@ async function changeSetting(m, s, e) {
   // The CMD 42 ignores a value it was sent before, even if it has reset the
   // setting meanwhile (preattenuation, by a change of the sampling rate). So
   // the reported state goes first, which changes nothing.
+  const before = remoteSet[m.ch][s.cmd];
+  if (!s.report) remoteSet[m.ch][s.cmd] = data;     // now, for a next change of the same byte
   const ok = await sendRemote(m, ...(s.report ? [present] : []), [s.cmd, data]);
-  if (!ok) delete m.pending[s.id];
-  else if (!s.report) remoteSet[m.ch][s.cmd] = data;
+  if (!ok) {
+    delete m.pending[s.id];
+    if (!s.report && remoteSet[m.ch][s.cmd] === data) remoteSet[m.ch][s.cmd] = before;
+  }
   renderSettings(m);
 }
 

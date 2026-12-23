@@ -19,10 +19,10 @@
   <section id="clock" class="panel">
     <h2>Clock</h2>
     <div class="clockgrid">
-      <label class="field"><span>Source</span><select data-ctl="Clock Source"></select></label>
-      <div class="field"><span>Sample rate</span><output data-ctl="Sample Rate" data-fmt="enum"></output></div>
-      <div class="field"><span>External rate</span><output data-ctl="External Rate" data-fmt="enum"></output></div>
-      <div class="field"><span>Synthesizer</span><output data-ctl="Clock Locked" data-fmt="locked"></output></div>
+      <label class="field" title="What the card’s sampling clock follows. Internal: its own reference, the crystal or the 10 MHz input. AES A–D: the clock recovered from that input. Word Clock: the word clock input. PTP: network time. It can’t be changed while a program has the card open."><span>Source</span><select data-ctl="Clock Source"></select></label>
+      <div class="field" title="The rate in effect. With Internal and PTP, the program that plays or records chooses it; with AES and Word Clock, it follows the source."><span>Sample rate</span><output data-ctl="Sample Rate" data-fmt="enum"></output></div>
+      <div class="field" title="Nominal rate of the AES or word clock source; none with Internal and PTP."><span>External rate</span><output data-ctl="External Rate" data-fmt="enum"></output></div>
+      <div class="field" title="Whether the clock synthesizer, which makes the card’s master clock, has locked to its source."><span>Synthesizer</span><output data-ctl="Clock Locked" data-fmt="locked"></output></div>
     </div>
   </section>
 
@@ -62,10 +62,16 @@
     <h3>Input</h3>
     <dl>
       <dt>Signal</dt><dd><output data-ctl="AES $ Signal" data-fmt="signal"></output></dd>
-      <dt>Deviation</dt><dd><output data-ctl="AES $ Deviation" data-fmt="ppm"></output></dd>
-      <dt>Frequency lock</dt><dd><output data-ctl="AES $ Frequency Lock" data-fmt="lamp"></output></dd>
-      <dt>SRC bypassed</dt><dd><output data-ctl="AES $ SRC Bypass" data-fmt="bypass"></output></dd>
-      <dt>Capture path</dt><dd><select data-ctl="AES $ Capture Path"></select></dd>
+      <dt title="How far the input’s sampling rate is off the card’s, averaged over the last 10 readings. The range ends at ±327.67 ppm.">Deviation</dt><dd><output data-ctl="AES $ Deviation" data-fmt="ppm"></output></dd>
+      <dt title="The input runs in step with the card’s clock, at the same sampling rate. It then needs no sample rate conversion.">Frequency lock</dt><dd><output data-ctl="AES $ Frequency Lock" data-fmt="lamp"></output></dd>
+      <dt title="The input is recorded directly, without the sample rate converter (SRC). See “Capture path”.">SRC bypassed</dt><dd><output data-ctl="AES $ SRC Bypass" data-fmt="bypass"></output></dd>
+      <dt title="SRC: always through the sample rate converter. Auto: directly from the receiver while the input has frequency lock, which keeps the samples unchanged, else through the converter.">Capture path</dt><dd><select data-ctl="AES $ Capture Path"></select></dd>
+      <dt title="Record silence on this channel. This doesn’t affect the microphone, nor an input passed on to the output.">Mute</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Capture Switch" data-invert><span></span></label></dd>
+    </dl>
+
+    <h3>Output</h3>
+    <dl>
+      <dt title="Transmit silence. Channel status and user data go on. No effect while the output sends the line input, which is passed on as it is.">Mute</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Playback Switch" data-invert><span></span></label> <span class="outnote small"></span></dd>
     </dl>
 
     <h3>Loopback</h3>
@@ -76,19 +82,19 @@
 
     <h3>Microphone (AES42)</h3>
     <dl>
-      <dt>Phantom power</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Phantom Power Switch"><span></span></label></dd>
-      <dt>Phantom voltage</dt><dd><output data-ctl="AES $ Phantom Voltage" data-fmt="volt"></output></dd>
-      <dt>Remote control</dt><dd><select data-ctl="AES $ Remote Mode"></select></dd>
-      <dt>Mic sync</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Mic Sync Switch"><span></span></label> <span class="syncnote small"></span></dd>
+      <dt title="Supplies the AES42 microphone with 10 V. Switching it off resets the microphone to the settings stored in it.">Phantom power</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Phantom Power Switch"><span></span></label></dd>
+      <dt title="Measured at the input; 10 V ± 0.5 V is right.">Phantom voltage</dt><dd><output data-ctl="AES $ Phantom Voltage" data-fmt="volt"></output></dd>
+      <dt title="How the microphone is controlled. Mode 2: commands as pulses on the phantom power.">Remote control</dt><dd><select data-ctl="AES $ Remote Mode"></select></dd>
+      <dt title="Tunes the microphone’s clock to the card’s, by remote control. The microphone must support it and be set to the card’s sampling rate.">Mic sync</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Mic Sync Switch"><span></span></label> <span class="syncnote small"></span></dd>
     </dl>
 
     <details class="fold rxfold">
-      <summary><h3>Received channel status</h3> <span class="rxnote small"></span></summary>
+      <summary title="What the input says about its signal (AES3 channel status)"><h3>Received channel status</h3> <span class="rxnote small"></span></summary>
       <div class="rxcs"></div>
     </details>
 
     <details class="fold udfold">
-      <summary><h3>AES42 status and settings</h3> <span class="udnone small"></span></summary>
+      <summary title="What the microphone reports about itself, and its settings by remote control"><h3>AES42 status and settings</h3> <span class="udnone small"></span></summary>
       <p class="udnote muted small"></p>
       <section class="udset" hidden>
         <h4>Settings</h4>
@@ -105,23 +111,23 @@
   <form class="panel txch">
     <h3 class="txhead">Channel <span class="letter"></span></h3>
     <div class="txsub">
-      <label class="switchlabel"><label class="switch"><input type="checkbox" class="link"><span></span></label> subchannels linked</label>
+      <label class="switchlabel" title="Transmit the same channel status on both subchannels. Off: separate values for left and right."><label class="switch"><input type="checkbox" class="link"><span></span></label> subchannels linked</label>
     </div>
     <div class="row sides"><span></span><span>Left</span><span>Right</span></div>
-    <div class="row"><span>Format</span><select name="pro"><option value="1">professional</option><option value="0">consumer</option></select></div>
-    <div class="row pro"><span>Data</span><select name="nonpcm"><option value="0">linear PCM</option><option value="1">non-PCM</option></select></div>
-    <div class="row pro"><span>Emphasis</span><select name="emphasis"></select></div>
-    <div class="row pro"><span>Ch. mode</span><select name="chmode"></select></div>
-    <div class="row pro"><span>User bits</span><select name="userbits"></select></div>
-    <div class="row pro"><span>Alignment</span><select name="align"></select></div>
-    <div class="row pro"><span>Reference</span><select name="dars"></select></div>
-    <div class="row pro"><span>Ch. number</span><input name="chnum" type="number" min="1" max="128"></div>
-    <div class="row pro"><span>Origin</span><input name="origin" maxlength="4" spellcheck="false"></div>
-    <div class="row pro"><span>Destination</span><input name="dest" maxlength="4" spellcheck="false"></div>
+    <div class="row"><span title="Professional: AES3, with all the fields below. Consumer: IEC 60958-3 (S/PDIF); the fields below don’t apply.">Format</span><select name="pro"><option value="1">professional</option><option value="0">consumer</option></select></div>
+    <div class="row pro"><span title="Non-PCM marks data that isn’t audio samples, e.g. a compressed stream. It only labels the signal.">Data</span><select name="nonpcm"><option value="0">linear PCM</option><option value="1">non-PCM</option></select></div>
+    <div class="row pro"><span title="Tells the receiver which pre-emphasis the audio was recorded with. It only labels the signal.">Emphasis</span><select name="emphasis"></select></div>
+    <div class="row pro"><span title="How the two subchannels belong together, e.g. two independent channels, stereo or mono">Ch. mode</span><select name="chmode"></select></div>
+    <div class="row pro"><span title="How the user bits are organized. It only labels the signal.">User bits</span><select name="userbits"></select></div>
+    <div class="row pro"><span title="Which digital level corresponds to the studio’s alignment level">Alignment</span><select name="align"></select></div>
+    <div class="row pro"><span title="Marks the signal as a digital audio reference signal (DARS) of grade 1 or 2, for synchronizing other devices (AES11)">Reference</span><select name="dars"></select></div>
+    <div class="row pro"><span title="Number of the audio channel, 1 to 128">Ch. number</span><input name="chnum" type="number" min="1" max="128"></div>
+    <div class="row pro"><span title="Up to 4 characters naming the source of the signal">Origin</span><input name="origin" maxlength="4" spellcheck="false"></div>
+    <div class="row pro"><span title="Up to 4 characters naming the destination of the signal">Destination</span><input name="dest" maxlength="4" spellcheck="false"></div>
     <div class="crcline muted small"></div>
     <div class="dirtyline small">changed, not applied yet</div>
     <div class="buttons">
-      <button type="button" name="prodefault">Default</button>
+      <button type="button" name="prodefault" title="Set the driver’s default and apply it at once: professional format, two-channel, no emphasis, names empty">Default</button>
       <button type="submit">Apply</button>
     </div>
   </form>
