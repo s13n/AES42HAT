@@ -1403,10 +1403,22 @@ frame, 5 s per step (`~/bench/slipsweep.py`):
   25 ns rms jitter).
 - No slip anywhere else, from +0.45 through +/-0.5 to +0.375.
 
-The AES11 window of +/-25 % around 0 thus keeps a margin of 0.13 frame
-(2.7 us at 48 kHz) to the critical zone. Whether the zone is fixed in time
-or in frames, i.e. how the margin looks at 96 and 192 kHz, is still to be
-measured (possible with a CMD 42 in pure mode).
+Measured again on 2026-12-23 at 48, 96 and 192 kHz (`~/bench/slipflag.py`),
+with a CMD 42 in pure mode. It has no test signal there, so repeated samples
+were counted in its noise, amplified by 40 dB, while the phase moved once
+through the whole frame in 40 s:
+
+| Rate | Zone with many repeated samples | Distance from +0.25 frame |
+|---|---|---|
+| 48 kHz | +0.38..+0.42 frame | 0.13 frame, 2.7 us |
+| 96 kHz | +0.40..+0.42 frame | 0.15 frame, 1.6 us |
+| 192 kHz (both directions) | +0.40..+0.44 frame | 0.15 frame, 0.8 us |
+
+The resolution is 0.02 frame, and single repeated samples go unnoticed in the
+noise. The zone is thus fixed in frames, not in time, and the AES11 window of
++/-25 % around 0 keeps a margin of at least 0.13 frame to it at all rates. The
+SRC4392 doesn't report these slips: its OSLIP flag only comes when the phase
+passes about +/-0.5 frame (+0.48 to -0.50).
 
 ## I2C register maps
 

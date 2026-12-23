@@ -205,7 +205,7 @@ kernel log with its reason, phase and step. The driver polls the controller
 every 50 ms. The channels are independent; a switch changes the delay of
 the channel by the SRC's group delay (5 samples at 48 kHz) and is reported
 by `AES x SRC Bypass`. The critical zone of the SRC4392, where samples slip,
-is at +0.38..+0.45 frame (measured at 48 kHz, see `fw/Readme.md`, "Receive
+is at +0.38..+0.45 frame (measured at 48, 96 and 192 kHz, see `fw/Readme.md`, "Receive
 path and SRC bypass").
 
 Tested with a CMD 42 in mode 2 at 48 kHz: frequency lock and bypass about
@@ -257,7 +257,10 @@ all the same (parity errors of an ATS-2, whose tone was recorded undisturbed).
 
 Invalid samples and slips are only reported and don't affect the rest. Slips
 occur with the SRC bypassed and an input that isn't synchronous: 6 slips found in a
-recording of 15 s, 6 counted. A wrong CRCC isn't counted, as some sources never
+recording of 15 s, 6 counted. The count can be too low with `Transparent`,
+though: if the phase stays in the critical zone (+0.38..+0.45 frame), samples
+are repeated and lost many times a second, but the SRC4392 only reports the slip
+when the phase passes about ±0.5 frame. `Auto` uses the SRC long before. A wrong CRCC isn't counted, as some sources never
 send a right one; the web page and `aes42hat cs` check it.
 
 ## Automatic mute
@@ -370,8 +373,6 @@ belongs in the plugin.
 - The clock framework sets GPCLK2 to 47 998 Hz for 48 kHz (apparently without
   the divider's fraction; 96 kHz comes out exact); without `aes42hat-ptpd` the PTP source is then 42 ppm off.
 - The Word Clock source has not been tested with the driver yet.
-- The margin of the SRC bypass at 96 and 192 kHz has not been measured
-  (possible with a CMD 42 in pure mode, which runs at 44.1 to 192 kHz).
 - When the card registers again (module reload), `alsactl restore` sets
   the controls to the saved state (phantom power: see "Phantom power at boot").
 - Reloading the module: never `modprobe -r` while the card is bound. The
