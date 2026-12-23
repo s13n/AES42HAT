@@ -2,7 +2,7 @@
 
 A browser interface for the card's ALSA controls: clock source and rates,
 the transmitted channel status, per channel the input state (signal,
-deviation, frequency lock, SRC bypass, capture path), the AES42 microphone
+deviation, frequency lock, SRC bypass, capture path), the loopbacks, the AES42 microphone
 functions (phantom power and voltage, remote control mode, mode 2 sync) and
 the received channel status decoded, and a raw table of all control
 elements.
@@ -23,6 +23,15 @@ format, all zero, wrong CRCC).
 The driver refuses to change the clock source while an audio stream is open.
 The page then tells which program has the card open and how to release it;
 PipeWire keeps it open even when nothing is playing.
+
+Each channel has two loopbacks. "Output sends" chooses what the output
+transmits: the playback stream (no loopback), or the channel's input, taken
+after the SRC, after the receiver (clean only if the input is synchronous) or
+straight from the line input. The line input is passed on as it is, so the
+settings of the transmitted channel status have no effect on it. "Capture
+playback" (internal loopback) records the channel's own playback signal instead of its
+input. Both can be switched while audio is running. They need a driver with the
+controls `AES x Transmit Source` and `AES x Internal Loopback Switch`.
 
 The received channel status is shown once while both subchannels agree, else
 for left and right.

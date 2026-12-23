@@ -81,8 +81,14 @@
       <dt>Signal</dt><dd><output data-ctl="AES $ Signal" data-fmt="signal"></output></dd>
       <dt>Deviation</dt><dd><output data-ctl="AES $ Deviation" data-fmt="ppm"></output></dd>
       <dt>Frequency lock</dt><dd><output data-ctl="AES $ Frequency Lock" data-fmt="lamp"></output></dd>
-      <dt>SRC bypassed</dt><dd><output data-ctl="AES $ SRC Bypass" data-fmt="lamp"></output></dd>
+      <dt>SRC bypassed</dt><dd><output data-ctl="AES $ SRC Bypass" data-fmt="bypass"></output></dd>
       <dt>Capture path</dt><dd><select data-ctl="AES $ Capture Path"></select></dd>
+    </dl>
+
+    <h3>Loopback</h3>
+    <dl>
+      <dt title="Playback: no loopback. The others send this channel's input, taken at the given point.">Output sends</dt><dd><select data-ctl="AES $ Transmit Source"></select></dd>
+      <dt title="Record this channel's playback signal instead of its input">Capture playback</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Internal Loopback Switch"><span></span></label></dd>
     </dl>
 
     <h3>Microphone (AES42)</h3>

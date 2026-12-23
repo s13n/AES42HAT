@@ -35,6 +35,9 @@ const FMT = {
   enum: c => c.items ? c.items[c.value[0]] ?? "?" : String(c.value[0]),
   locked: c => c.value[0] ? lamp("ok", "locked") : lamp("bad", "unlocked"),
   lamp: c => c.value[0] ? lamp("ok", "yes") : lamp("off", "no"),
+  // internal loopback takes port A away from both the SRC and the receiver
+  bypass: (c, ch) => ctl(`AES ${LETTERS[ch]} Internal Loopback Switch`)?.value?.[0]
+    ? lamp("off", "— (internal loopback)") : FMT.lamp(c),
   signal: c => c.value[0] ? lamp("ok", "receiving") : lamp("off", "no signal"),
   ppm: c => {
     if (c.value[0] === -32768) return lamp("off", "—");
@@ -195,6 +198,7 @@ function render(numid, force = false) {
   }
   // dependants
   if (/^AES . Phantom Power Switch$/.test(c.name)) render(ctl(c.name.replace("Power Switch", "Voltage"))?.numid);
+  if (/^AES . Internal Loopback Switch$/.test(c.name)) render(ctl(c.name.replace("Internal Loopback Switch", "SRC Bypass"))?.numid);
   if (/^IEC958 (Right )?Capture Default$/.test(c.name)) renderRx(c.index);
   if (/^AES . Signal$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdButton(LETTERS.indexOf(c.name[4]));

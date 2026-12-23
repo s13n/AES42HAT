@@ -38,7 +38,11 @@
  * Phantom Voltage" (0.1 V; reading it clears the channel's phantom fault
  * service request) and "AES x User Data" (user bits of the latest block
  * received, 24 bytes left, 24 right). "AES x Remote Command" (write-only)
- * sends up to 4 AES42 remote commands. "IEC958 Capture Default" and "IEC958 Playback Default"
+ * sends up to 4 AES42 remote commands. Loopbacks, both off after a reset of
+ * the controller: "AES x Transmit Source" chooses what the output sends (the
+ * playback stream, or the channel's input after the SRC, after the receiver
+ * or straight from the line receiver), "AES x Internal Loopback Switch" lets
+ * the channel capture its own playback signal. "IEC958 Capture Default" and "IEC958 Playback Default"
  * with index 0..3 are the received and transmitted channel status.
  *
  * Transmitted channel status: the driver sets it at probe to AES3
@@ -119,6 +123,9 @@
 #define RXPATH_RXLOCK		0x40	/* read-only: receiver lock */
 #define RXPATH_ACTIVE		0x80	/* read-only: bypass in effect */
 #define CTL_RXPATH_VERSION	6
+#define MODE_EXTLOOP		0x06	/* source of the transmitted signal, 2 bits */
+#define MODE_EXTLOOP_SHIFT	1
+#define MODE_INTLOOP		0x08	/* port A outputs its own input */
 #define MODE_PHANTOM		0x10
 #define MODE_REMOTE3		0x20	/* remote control mode 3 instead of mode 2 */
 #define MODE_SYNC		0x80	/* mode 2 PLL (direct command 3) */
@@ -820,27 +827,65 @@ static int aes42hat_mode_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
 	return 0;
 }
 
-static int aes42hat_mode_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+/* Set the mode bits in mask to bits; returns 1 if that changed them, else 0. */
+static int ctl_mode_update(struct aes42hat *hat, int ch, u8 mask, u8 bits)
 {
-	struct aes42hat *hat = kctl_hat(kcontrol);
-	unsigned long pv = kcontrol->private_value;
-	u8 bit = PV_X(pv), mode, val;
-	bool on = bit == MODE_REMOTE3 ? uc->value.enumerated.item[0] : uc->value.integer.value[0];
+	u8 mode, val;
 	int ret;
 
 	mutex_lock(&hat->lock);
-	ret = ctl_ch_read(hat, PV_CH(pv), CTL_CH_MODE, &mode, 1);
+	ret = ctl_ch_read(hat, ch, CTL_CH_MODE, &mode, 1);
 	if (ret)
 		goto out;
-	val = on ? mode | bit : mode & ~bit;
+	val = (mode & ~mask) | bits;
 	if (val == mode)
 		goto out;	/* ret = 0: unchanged */
-	ret = i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(PV_CH(pv)) + CTL_CH_MODE, val);
+	ret = i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(ch) + CTL_CH_MODE, val);
 	if (!ret)
 		ret = 1;
 out:
 	mutex_unlock(&hat->lock);
 	return ret;
+}
+
+static int aes42hat_mode_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	unsigned long pv = kcontrol->private_value;
+	u8 bit = PV_X(pv);
+	bool on = bit == MODE_REMOTE3 ? uc->value.enumerated.item[0] : uc->value.integer.value[0];
+
+	return ctl_mode_update(kctl_hat(kcontrol), PV_CH(pv), bit, on ? bit : 0);
+}
+
+/* "AES x Transmit Source": the external loopback, in the order of the EXTLOOP field */
+static const char * const aes42hat_txsrc_texts[] = {
+	"Playback", "SRC Output", "Receiver Output", "Line Input",
+};
+
+static int aes42hat_txsrc_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	return snd_ctl_enum_info(uinfo, 1, ARRAY_SIZE(aes42hat_txsrc_texts), aes42hat_txsrc_texts);
+}
+
+static int aes42hat_txsrc_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	u8 mode;
+	int ret = ctl_ch_read(kctl_hat(kcontrol), PV_CH(kcontrol->private_value), CTL_CH_MODE, &mode, 1);
+
+	if (ret)
+		return ret;
+	uc->value.enumerated.item[0] = (mode & MODE_EXTLOOP) >> MODE_EXTLOOP_SHIFT;
+	return 0;
+}
+
+static int aes42hat_txsrc_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	unsigned int item = uc->value.enumerated.item[0];
+
+	if (item >= ARRAY_SIZE(aes42hat_txsrc_texts))
+		return -EINVAL;
+	return ctl_mode_update(kctl_hat(kcontrol), PV_CH(kcontrol->private_value),
+			       MODE_EXTLOOP, item << MODE_EXTLOOP_SHIFT);
 }
 
 static const char * const aes42hat_remote_texts[] = { "Mode 2", "Mode 3" };
@@ -1303,6 +1348,14 @@ static int aes42hat_iec958_mask_get(struct snd_kcontrol *kcontrol, struct snd_ct
 	  .access = SNDRV_CTL_ELEM_ACCESS_WRITE, .info = aes42hat_remotecmd_info,	\
 	  .put = aes42hat_remotecmd_put, .private_value = CH_PV(ch, 0) }
 
+#define AES42HAT_LOOPBACK_CONTROLS(ch, letter)						\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Transmit Source",	\
+	  .info = aes42hat_txsrc_info, .get = aes42hat_txsrc_get,			\
+	  .put = aes42hat_txsrc_put, .private_value = CH_PV(ch, 0) },			\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Internal Loopback Switch",	\
+	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_mode_get,			\
+	  .put = aes42hat_mode_put, .private_value = CH_PV(ch, MODE_INTLOOP) }
+
 /* IEC958 controls with index = channel; ASoC would reset the index to 0. */
 /*
  * Per channel: received channel status of the left and right subchannel,
@@ -1615,6 +1668,10 @@ static const struct snd_kcontrol_new aes42hat_controls[] = {
 	AES42HAT_CHANNEL_CONTROLS(2, "C"),
 	AES42HAT_CHANNEL_CONTROLS(3, "D"),
 	SOC_ENUM_EXT("Console Channel", aes42hat_console_enum, aes42hat_console_get, aes42hat_console_put),
+	AES42HAT_LOOPBACK_CONTROLS(0, "A"),
+	AES42HAT_LOOPBACK_CONTROLS(1, "B"),
+	AES42HAT_LOOPBACK_CONTROLS(2, "C"),
+	AES42HAT_LOOPBACK_CONTROLS(3, "D"),
 };
 
 /* --- DAI ----------------------------------------------------------------- */
