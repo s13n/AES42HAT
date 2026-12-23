@@ -254,6 +254,7 @@ private:
     uint16_t captureRef_;       //!< BLS capture then
     uint8_t volatile pause_;    //!< Remaining pause of the receive interrupt, blocks
     bool resumed_;              //!< First interrupt after a pause: its capture may be old
+    bool paused_;               //!< Interrupt was off since the latest block measured
     bool receiving_;            //!< Blocks received since the last loss of lock
     uint8_t volatile validHold_;    //!< Remaining time with VBIT masked, blocks
     uint8_t volatile errors_[rxErrors];     //!< Counts by RxError

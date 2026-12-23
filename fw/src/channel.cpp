@@ -308,8 +308,10 @@ bool Channel::rxStatus(uint8_t st2, uint8_t st3) {
     bool const other = slip || (st2 & (UNLK | BPERR | VBIT | PAR));
     // The capture is only that of the block start if nothing else pulled INT
     // low, and if it isn't left from the time the interrupt was off
-    if ((st2 & RBTI) && !other && !resumed_)
-        phase_.block(in_.in.addr, capture_, captureRef_);
+    if ((st2 & RBTI) && !other && !resumed_) {
+        phase_.block(in_.in.addr, capture_, captureRef_, paused_);
+        paused_ = false;
+    }
     resumed_ = false;
     if ((st2 & VBIT) && !mode_.host) {
         // Not an error of the reception: a source may mark all its samples.
@@ -320,8 +322,10 @@ bool Channel::rxStatus(uint8_t st2, uint8_t st3) {
     }
     // Errors may follow each other at the subframe rate: pause the interrupt,
     // to leave the SPI bus and the CPU to the other channels
-    if (other)
+    if (other) {
         pause_ = pauseTicks;
+        paused_ = true;
+    }
     return (st2 & RBTI) && !(st2 & (UNLK | BPERR | PAR));
 }
 
@@ -416,6 +420,7 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , captureRef_{0}
     , pause_{0}
     , resumed_{false}
+    , paused_{false}
     , receiving_{false}
     , validHold_{0}
     , errors_{}

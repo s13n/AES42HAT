@@ -61,8 +61,8 @@ public:
     void reference(uint16_t ts);
 
     /** Block of channel ch received; its capture is ts, the latest BLS capture
-     * ref. Interrupt context. */
-    void block(unsigned ch, uint16_t ts, uint16_t ref);
+     * ref; paused: the interrupt was off since the previous one. Interrupt context. */
+    void block(unsigned ch, uint16_t ts, uint16_t ref, bool paused);
 
     /** End the current window now. Interrupt or thread context. */
     void close();
@@ -114,7 +114,7 @@ private:
     struct Chan {                   //!< Per channel interrupt state
         Acc acc;
         int32_t prev;               //!< Previous unwrapped phase in this window
-        uint16_t lastTs;            //!< Previous capture
+        uint32_t lastTime;          //!< Previous capture, extended to 32 bits
         bool haveLast;
     };
     struct Result {

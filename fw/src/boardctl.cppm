@@ -107,7 +107,7 @@ import rclkmeter;
 export class BoardControl : public lpc865::I2cTarget::Callback, public PhaseMeter::Listener {
 public:
     static constexpr uint8_t address = 0x74;
-    static constexpr uint8_t firmwareVersion = 0x0E;
+    static constexpr uint8_t firmwareVersion = 0x0F;
 
     static constexpr uint32_t mclkDefault = 24576000;   //!< Hz, as in the SRC4392 initialization
     static constexpr uint32_t mclkMin = 10000000;       //!< Hz

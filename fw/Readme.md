@@ -262,8 +262,16 @@ caused the interrupt (`Channel::rxStatus()`):
 
 Tested with an ATS-2 (2026-12-23): continuous parity errors make phase and deviation
 invalid, and both return by themselves when the errors end; samples marked as invalid are
-reported about once per second, with phase and deviation staying valid. Unplugged or
+reported about once per second, with the phase staying valid. Unplugged or
 interrupted: one BPERR and UNLOCK.
+
+Firmware 14 got the deviation wrong, at its limit of +327.67 ppm, in each window with
+such a pause: 3 or 4 blocks aren't measured then, longer than the 8.7 ms after which the
+FTM wraps, so the gap passed for 1 or 2 blocks about 10 % too short. Firmware 15 times
+the blocks with a 32 bit count, extended by the reference periods, and bridges the pause.
+Leaving it out made these windows read 3 to 5 ppm too low, presumably as the drift of the
+FTM clock cancels only if receiver and reference cover the same time.
+Tested with samples marked as invalid: 43 pauses in 40 s, deviation +7.3..+10.4 ppm throughout.
 
 CSCRC isn't enabled: some sources never send a right CRCC, and the host can check
 it from the data.

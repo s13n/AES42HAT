@@ -23,6 +23,12 @@ constexpr int32_t framesPerBlock = 192;
 constexpr int64_t blockStartDelay = 3 * PhaseMeter::phaseUnit / 2;
 constexpr int64_t rbtiDelay = 6488;
 
+// Captures at least this far after the latest BLS capture, modulo the FTM's
+// 16 bits, are taken for earlier ones: above a block at 32 kHz (45000 counts)
+constexpr int32_t beforeRef = 0xD000;
+
+constexpr uint32_t maxGap = 8;      // Blocks bridged after a pause of the interrupt
+
 int16_t saturate(int64_t v) {
     return v > INT16_MAX ? INT16_MAX : v <= INT16_MIN ? INT16_MIN + 1 : int16_t(v);
 }
@@ -74,7 +80,7 @@ void PhaseMeter::closeLocked() {
     post();
 }
 
-void PhaseMeter::block(unsigned ch, uint16_t ts, uint16_t ref) {
+void PhaseMeter::block(unsigned ch, uint16_t ts, uint16_t ref, bool paused) {
     int32_t p = refPeriod_;
     if (ch >= channels || p == 0)
         return;
@@ -90,16 +96,25 @@ void PhaseMeter::block(unsigned ch, uint16_t ts, uint16_t ref) {
     ++c.acc.phaseCount;
 
     // Block period; a missed interrupt covers several blocks, a gap of more
-    // than two blocks (or an FTM wrap) restarts the period measurement
+    // than two blocks restarts the period measurement, as it may be another
+    // rate. A pause of the interrupt is bridged: left out, the drift of the FTM
+    // clock wouldn't cancel. The FTM wraps after 8.7 ms, less than such a gap,
+    // so the capture is extended by the running total of the reference periods.
+    // It lies up to a period after the latest BLS capture, or a little before
+    // it if BLS came while the block was read.
+    int32_t since = uint16_t(ts - refLast_);
+    if (since >= beforeRef)
+        since -= 0x10000;
+    uint32_t const time = refTotalTicks_ + since;
     if (c.haveLast) {
-        uint16_t diff = ts - c.lastTs;
+        uint32_t diff = time - c.lastTime;
         uint32_t n = (diff + p / 2) / p;
-        if (n >= 1 && n <= 2) {
+        if (n >= 1 && n <= (paused ? maxGap : 2)) {
             c.acc.rxTicks += diff;
             c.acc.rxBlocks += n;
         }
     }
-    c.lastTs = ts;
+    c.lastTime = time;
     c.haveLast = true;
 }
 
