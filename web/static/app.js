@@ -33,7 +33,7 @@ function averageDeviation(numid, v) {
 // The driver counts them by type and notifies new ones, about 4 times a second
 // while they go on. An error counts as current for a while after the latest one.
 
-const ERR_TYPES = ["parity", "coding", "lock lost", "invalid samples", "slips"];
+const ERR_TYPES = ["parity errors", "coding errors", "lock lost", "invalid samples", "slips"];
 const ERR_CURRENT_MS = 1500;
 const rxErrors = LETTERS.map(() => ({counts: null, last: [], timer: null}));     // last: time per type
 
@@ -45,7 +45,6 @@ function noteErrors(ch, counts) {
   e.counts = [...counts];
   clearTimeout(e.timer);                // show their end, which isn't notified
   if (currentErrors(ch).length) e.timer = setTimeout(() => {
-    render(ctl(`AES ${LETTERS[ch]} Receive Errors`)?.numid);
     render(ctl(`AES ${LETTERS[ch]} Signal`)?.numid);
   }, ERR_CURRENT_MS + 50);
 }
@@ -56,6 +55,39 @@ const currentErrors = ch => ERR_TYPES.filter((_, i) => Date.now() - (rxErrors[ch
 // the channel status isn't updated
 const receptionFaulty = ch => ctl(`AES ${LETTERS[ch]} Deviation`)?.value?.[0] === -32768
   && !!ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0] && /parity|coding/.test(currentErrors(ch));
+
+// The input's sampling rate if it isn't the card's: text, else "". The converter
+// measures the rate; the deviation is at its limit at another one, or invalid.
+function otherRate(ch) {
+  const hz = ctl(`AES ${LETTERS[ch]} SRC Input Rate`)?.value?.[0], card = sampleRateHz();
+  if (hz && card && Math.abs(hz / card - 1) > 0.01) return `other sampling rate (${(hz / 1000).toFixed(1)} kHz)`;
+  return Math.abs(ctl(`AES ${LETTERS[ch]} Deviation`)?.value?.[0] ?? 0) === 32767 ? "other sampling rate" : "";
+}
+
+// One indicator for the state of the input. ok: the card can synchronize to it
+// and measures its phase; bad: it can't, for errors; warn: anything else that
+// is wrong, the signal may be usable all the same.
+function signalState(ch) {
+  const now = currentErrors(ch), dev = ctl(`AES ${LETTERS[ch]} Deviation`)?.value?.[0];
+  if (!ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0]) return ["off", "no signal"];
+  if (receptionFaulty(ch) || now.includes("lock lost")) return ["bad", `no sync possible: ${now.join(", ")}`];
+  const other = otherRate(ch), problems = [...now, ...(other ? [other] : [])];
+  if (!problems.length && dev === -32768) problems.push("phase not measurable");
+  return problems.length ? ["warn", problems.join(", ")] : ["ok", "good"];
+}
+
+// the latest errors, once they are over
+function pastErrors(ch) {
+  const last = rxErrors[ch].last, t = Math.max(0, ...last.filter(Boolean));
+  if (!t || currentErrors(ch).length) return "";
+  const what = ERR_TYPES.filter((_, i) => last[i] && t - last[i] < ERR_CURRENT_MS);
+  return `${what.join(", ")} until ${new Date(t).toLocaleTimeString("en-GB")}`;
+}
+
+function renderSignal(ch) {
+  const c = ctl(`AES ${LETTERS[ch]} Signal`), el = c?.value && $(`output[data-numid="${c.numid}"]`);
+  if (el) el.innerHTML = FMT.signal(c, ch);
+}
 
 // --- formatting of values, by the meaning of the control -------------------
 
@@ -68,18 +100,14 @@ const FMT = {
     ? lamp("off", "— (internal loopback)")
     : c.value[0] && ctl(`AES ${LETTERS[ch]} Frequency Lock`)?.value?.[0] === false && ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0]
       ? lamp("warn", "yes, without lock: slips") : FMT.lamp(c),
-  signal: c => c.value[0] ? lamp("ok", "receiving") : lamp("off", "no signal"),
+  signal: (c, ch) => {
+    const past = pastErrors(ch);
+    return lamp(...signalState(ch)) + (past && `<div class="muted small">${escapeHtml(past)}</div>`);
+  },
   ppm: c => {
     if (c.value[0] === -32768) return lamp("off", "—");
     const h = deviations.get(c.numid) ?? c.value, v = h.reduce((a, b) => a + b) / h.length;
     return `${v >= 0 ? "+" : "−"}${Math.abs(v / 100).toFixed(2)} ppm`;
-  },
-  errors: (c, ch) => {
-    const now = currentErrors(ch), last = rxErrors[ch].last, t = Math.max(0, ...last.filter(Boolean));
-    if (now.length) return lamp(/parity|coding|lock/.test(now) ? "bad" : "warn", now.join(", "));
-    if (!t) return lamp("off", "none");
-    const what = ERR_TYPES.filter((_, i) => last[i] && t - last[i] < ERR_CURRENT_MS);
-    return lamp("off", `none (${what.join(", ")} until ${new Date(t).toLocaleTimeString("en-GB")})`);
   },
   hz: c => c.value[0] ? `${(c.value[0] / 1000).toFixed(2)} kHz` : lamp("off", "—"),
   volt: (c, ch) => {
@@ -245,6 +273,7 @@ function render(numid, force = false) {
   if (/^AES . Phantom Power Switch$/.test(c.name)) render(ctl(c.name.replace("Power Switch", "Voltage"))?.numid);
   if (/^AES . (Internal Loopback Switch|Frequency Lock|Signal)$/.test(c.name)) render(ctl(`AES ${c.name[4]} SRC Bypass`)?.numid);
   if (/^IEC958 (Right )?Capture Default$/.test(c.name)) renderRx(c.index);
+  if (/^AES . (Deviation|Receive Errors|SRC Input Rate)$/.test(c.name)) renderSignal(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Signal|Deviation)$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdNone(LETTERS.indexOf(c.name[4]));
   if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);

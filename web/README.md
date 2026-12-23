@@ -38,11 +38,15 @@ derived from the settings, not measured.
 "Capture path" = Transparent always bypasses the converter. If the input has a signal
 but no frequency lock, "SRC bypassed" warns of slips.
 
-"Errors" names the errors the receiver reports at the moment, and afterwards when
-they ended: parity and coding errors and loss of lock in red, invalid samples and slips in
-amber. While parity or coding errors leave no good block, the received channel
-status is marked as the last good one, and "Mic sync" isn't offered. This needs
-firmware 14 and a driver with the control `AES x Receive Errors`.
+"Signal" is the one indicator for the state of an input: green for a good signal that the
+card can synchronize to and measures the phase of; red with "no sync possible" if the
+receiver loses lock or no block without parity or coding errors gets through; amber for
+anything else, which may be usable: occasional errors, invalid samples, slips, or another
+sampling rate than the card's. The problem is named beside it, and errors that are over stay noted
+below with their time. While no good block gets through, the received channel status is
+marked as the last good one, and "Mic sync" isn't offered. A wrong CRCC doesn't count
+here; it is shown with the channel status. The errors need firmware 14 and a driver with
+the control `AES x Receive Errors`.
 
 Input and output of each channel have a mute, which acts at once and, for the input,
 in every capture path. The converter's soft mute is a separate switch among its

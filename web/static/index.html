@@ -61,8 +61,7 @@
 
     <h3>Input</h3>
     <dl>
-      <dt>Signal</dt><dd><output data-ctl="AES $ Signal" data-fmt="signal"></output></dd>
-      <dt title="Errors reported by the receiver: parity and coding errors, loss of lock, samples the source marks as invalid, and slips (samples repeated or lost with the sample rate converter bypassed). A block with a parity or coding error isn’t used for the deviation, the frequency lock and the channel status.">Errors</dt><dd><output data-ctl="AES $ Receive Errors" data-fmt="errors"></output></dd>
+      <dt title="Green: the signal is good, the card can synchronize to it and measures its phase. Amber: something is wrong, but the signal may be usable all the same, e.g. if the source marks its samples as invalid, or if it has another sampling rate than the card, which the sample rate converter (SRC) handles. Red: the card can’t synchronize to it, because the receiver loses lock or because of continuous parity or coding errors; the audio may be disturbed. Slips are samples repeated or lost with the converter bypassed. The latest errors are noted below when they are over.">Signal</dt><dd><output data-ctl="AES $ Signal" data-fmt="signal"></output></dd>
       <dt title="How far the input’s sampling rate is off the card’s, averaged over the last 10 readings. The range ends at ±327.67 ppm.">Deviation</dt><dd><output data-ctl="AES $ Deviation" data-fmt="ppm"></output></dd>
       <dt title="The input runs in step with the card’s clock, at the same sampling rate. It then needs no sample rate conversion.">Frequency lock</dt><dd><output data-ctl="AES $ Frequency Lock" data-fmt="lamp"></output></dd>
       <dt title="The input is recorded directly, without the sample rate converter (SRC). See “Capture path”.">SRC bypassed</dt><dd><output data-ctl="AES $ SRC Bypass" data-fmt="bypass"></output></dd>
