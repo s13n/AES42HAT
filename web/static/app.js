@@ -73,10 +73,11 @@ function buildChannels() {
       el.dataset.ctl = el.dataset.ctl.replace("$", L);
       el.dataset.ch = ch;
     }
-    $(".rxcs", node).dataset.ch = ch;
-    const ud = $(".udbtn", node);
-    ud.dataset.ch = ch;
-    ud.onclick = () => openUd(ch);
+    $(".channel", node).dataset.ch = ch;
+    $(".udfold", node).ontoggle = ev => {
+      if (ev.target.open) renderUd(ch);
+      else mics[ch].pending = {};
+    };
     host.appendChild(node);
   });
 }
@@ -188,6 +189,7 @@ function render(numid, force = false) {
   for (const el of $$(`[data-numid="${numid}"]`)) {
     if (c.value == null) continue;
     if (el.tagName === "SELECT") {
+      if (/ Remote Mode$/.test(c.name)) fillModes(el, c);
       if (force || document.activeElement !== el) el.value = c.value[0];
     } else if (el.tagName === "INPUT") {
       el.checked = !!c.value[0];
@@ -201,9 +203,9 @@ function render(numid, force = false) {
   if (/^AES . Internal Loopback Switch$/.test(c.name)) render(ctl(c.name.replace("Internal Loopback Switch", "SRC Bypass"))?.numid);
   if (/^IEC958 (Right )?Capture Default$/.test(c.name)) renderRx(c.index);
   if (/^AES . Signal$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
-  if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdButton(LETTERS.indexOf(c.name[4]));
+  if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdNone(LETTERS.indexOf(c.name[4]));
   if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);
-  if (/^AES . (Mic Sync Switch|Signal|Deviation)$/.test(c.name)) renderSync(LETTERS.indexOf(c.name[4]));
+  if (/^AES . (Mic Sync Switch|Signal|Deviation|Remote Mode)$/.test(c.name)) renderSync(LETTERS.indexOf(c.name[4]));
   if (c.name === "IEC958 Capture Default") renderSync(c.index);
   if (c.name === "Sample Rate") {
     LETTERS.forEach((_, i) => { renderRx(i); renderSync(i); });
@@ -235,15 +237,36 @@ function rateMismatch(ch) {
   return Math.abs(ctl(`AES ${L} Deviation`)?.value?.[0] ?? 0) >= 32767 ? "other mic rate" : "";
 }
 
-// Mode 2 synchronization is only offered at the card's sampling rate. If it is
-// on already, it can still be switched off.
+// The remote control modes on offer. A microphone advertises mode 2
+// synchronization in its status page; nothing advertises mode 3 yet, and the
+// controller's firmware doesn't support it. So mode 3 only appears if it was
+// set by other means, to show the state and to leave it. Mode 2 is always there:
+// it also serves microphones with remote control but without synchronization.
+function fillModes(el, c) {
+  const modes = c.items.map((t, i) => [i, t]).filter(([i]) => i === 0 || i === c.value[0]);
+  if (el.options.length !== modes.length) fillSelect(el, modes);
+}
+
+// Why synchronization can't be used: [reason, whether it is certain], or null
+function syncObstacle(ch) {
+  const L = LETTERS[ch], signal = !!ctl(`AES ${L} Signal`)?.value?.[0], status = micStatus(ch);
+  if (!signal) return ["no signal", false];
+  if (!status) return [hasUserData(ch) ? "waiting for mic status" : "no mic status", false];
+  if (!AES42.hasSync(status)) return ["not supported", true];
+  if (ctl(`AES ${L} Remote Mode`)?.value?.[0] !== 0) return ["needs Mode 2", true];
+  const why = rateMismatch(ch);
+  return why ? [why, true] : null;
+}
+
+// Synchronization is only offered if the microphone advertises it and runs at
+// the card's sampling rate. If it is on already, it can still be switched off.
 function renderSync(ch) {
   const c = ctl(`AES ${LETTERS[ch]} Mic Sync Switch`), el = c && $(`input[data-numid="${c.numid}"]`);
   if (!el) return;
-  const why = rateMismatch(ch), on = !!c.value?.[0], note = $(".syncnote", el.closest("dd"));
+  const [why, certain] = syncObstacle(ch) ?? ["", false], on = !!c.value?.[0], note = $(".syncnote", el.closest("dd"));
   el.disabled = readOnly || !c.access.write || (!!why && !on);
-  note.innerHTML = !why ? "" : lamp(on ? "warn" : "off", why);
-  note.title = why ? "Synchronization needs the microphone to be set to the card's sampling rate." : "";
+  note.innerHTML = !why ? "" : lamp(on && certain ? "warn" : "off", why);
+  note.title = why ? "Synchronization needs a microphone that supports it and is set to the card's sampling rate." : "";
 }
 
 const csRows = (b, fs, extra = "") => AES3.rows(AES3.decode(b), fs).map(([k, v, s]) =>
@@ -252,7 +275,7 @@ const sameBlock = (a, b) => a.length >= 23 && b.length >= 23 && a.slice(0, 24).e
 
 // received channel status: one list while the subchannels agree, else two
 function renderRx(ch) {
-  const host = $(`.rxcs[data-ch="${ch}"]`), l = ctl("IEC958 Capture Default", ch);
+  const host = $(".rxcs", panel(ch)), l = ctl("IEC958 Capture Default", ch);
   if (!host || !l || l.value == null) return;
   const r = ctl("IEC958 Right Capture Default", ch);
   const bl = AES3.fromHex(l.value), br = r?.value != null ? AES3.fromHex(r.value) : null;
@@ -269,42 +292,48 @@ function renderRx(ch) {
   }
   host.innerHTML = html;
   host.classList.toggle("stale", stale);
+  // in the collapsed panel's title: only what is out of the ordinary
+  const notes = [], blocks = br ? [bl, br] : [bl];
+  if (stale) notes.push(lamp("off", "no signal"));
+  else if (!empty) {
+    if (blocks.some(b => !(b[0] & 1))) notes.push(lamp("warn", "consumer"));
+    if (blocks.some(b => (b[0] & 1) && AES3.crcc(b) !== b[23])) notes.push(lamp("bad", "CRCC wrong"));
+    if (br && !sameBlock(bl, br)) notes.push(`<span class="muted">subchannels differ</span>`);
+  } else notes.push(lamp("off", "none"));
+  $(".rxnote", panel(ch)).innerHTML = notes.join(" ");
 }
 
 // --- AES42 user data -------------------------------------------------------
 // The microphone sends its pages one per block, most of them only once a
-// second: while the window is open, the server samples the control in quick
-// succession, and the latest block of every page is kept.
+// second: the server samples the control in quick succession, and the latest
+// block of every page is kept. This goes on while the channel's panel is open;
+// while it is closed, only until the status page tells what the microphone
+// supports.
 
 const UD_SAMPLE_MS = 500, UD_PAUSE_MS = 500, UD_STALE_MS = 6000;
-let ud = null;                  // {ch, pages: key -> {block, time}, differ} while the window is open
+const UD_TRIES = 10;            // rounds without a status page, then only every UD_TRIES-th
 
+// per channel: pages: key -> {block, time}; known: the status page is from the
+// microphone connected now; pending: settings sent, not confirmed yet
+const mics = LETTERS.map((_, ch) => ({ch, pages: new Map(), known: false, tries: 0, differ: false, error: "", pending: {}}));
+
+const panel = ch => $(`.channel[data-ch="${ch}"]`);
 const udCtl = ch => ctl(`AES ${LETTERS[ch]} User Data`);
+const hasSignal = ch => !!ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0];
+const hasUserData = ch => /[^0]/.test(udCtl(ch)?.value ?? "");
+const micStatus = ch => mics[ch].known ? mics[ch].pages.get("0").block : null;
 
-function renderUdButton(ch) {
-  const btn = $(`.udbtn[data-ch="${ch}"]`), c = udCtl(ch);
-  if (!btn) return;
-  const signal = !!ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0];
-  if (!signal) remoteSet[ch] = {};      // switched off: what was set may be gone
-  const data = /[^0]/.test(c?.value ?? "");
-  btn.disabled = !(signal && data);
-  btn.title = !c ? "needs a newer driver" : !signal ? "no signal" : data ? "" : "no user data in the signal";
-}
-
-function openUd(ch) {
-  ud = {ch, pages: new Map(), differ: false, pending: {}};
-  $("#udset").hidden = true;
-  $("#udset").dataset.key = "";
-  const dlg = $("#ud");
-  $(".letter", dlg).textContent = LETTERS[ch];
-  $(".console", dlg).hidden = true;
-  $(".console", dlg).onclick = () => openConsole(ch);
-  $(".close", dlg).onclick = () => dlg.close();
-  dlg.onclick = ev => { if (ev.target === dlg) dlg.close(); };     // click outside
-  dlg.onclose = () => { ud = null; };
-  renderUd();
-  dlg.showModal();
-  sampleUd(ud);
+// a note in the panel's title if there is nothing to show
+function renderUdNone(ch) {
+  const m = mics[ch];
+  if (!hasSignal(ch)) {                 // switched off: what was set may be gone
+    remoteSet[ch] = {};
+    m.known = false;
+    m.tries = 0;
+  }
+  const why = !udCtl(ch) ? "needs a newer driver" : !hasSignal(ch) ? "no signal" : m.known || hasUserData(ch) ? "" : "no user data";
+  $(".udnone", panel(ch)).innerHTML = why && lamp("off", why);
+  renderSync(ch);
 }
 
 // The microphone's console has a window of its own. One already open for the
@@ -316,47 +345,56 @@ function openConsole(ch) {
   w.focus();
 }
 
-async function sampleUd(session) {
-  while (ud === session) {
-    let error = "";
-    const c = udCtl(session.ch);
-    try {
-      if (!document.hidden && c) {
-        const r = await api(`/api/sample?numid=${c.numid}&ms=${UD_SAMPLE_MS}`), now = Date.now();
-        const live = r.values.filter(v => /[^0]/.test(v)).map(AES3.fromHex);
-        for (const b of live) session.pages.set(AES42.keyOf(b), {block: b.slice(0, 24), time: now});
-        session.differ = live.some(b => b.slice(0, 24).some((x, i) => x !== b[24 + i]));
-      }
-    } catch (e) { error = e.message; }
-    if (ud !== session) return;
-    renderUd(error);
+async function sampleMic(m) {
+  try {
+    const r = await api(`/api/sample?numid=${udCtl(m.ch).numid}&ms=${UD_SAMPLE_MS}`), now = Date.now();
+    const live = r.values.filter(v => /[^0]/.test(v)).map(AES3.fromHex);
+    for (const b of live) m.pages.set(AES42.keyOf(b), {block: b.slice(0, 24), time: now});
+    if (live.some(b => AES42.keyOf(b) === "0") && hasSignal(m.ch)) m.known = true;
+    m.differ = live.some(b => b.slice(0, 24).some((x, i) => x !== b[24 + i]));
+    m.error = "";
+  } catch (e) { m.error = e.message; }
+  renderUdNone(m.ch);
+  renderUd(m.ch);
+}
+
+async function sampleMics() {
+  for (;;) {
+    if (!document.hidden)
+      await Promise.all(mics.filter(({ch, known, tries}) => udCtl(ch) && hasSignal(ch) && ($(".udfold", panel(ch)).open
+        || (!known && hasUserData(ch) && (tries < UD_TRIES || tries % UD_TRIES === 0)))).map(sampleMic));
+    for (const m of mics) {
+      m.tries = m.known ? 0 : m.tries + 1;
+      if (!hasSignal(m.ch)) renderUd(m.ch);
+    }
     await new Promise(r => setTimeout(r, UD_PAUSE_MS));
   }
 }
 
-function renderUd(error = "") {
-  const now = Date.now(), keys = [...ud.pages.keys()].sort();
-  const signal = !!ctl(`AES ${LETTERS[ud.ch]} Signal`)?.value?.[0];
+function renderUd(ch) {
+  const m = mics[ch], host = $(".udfold", panel(ch));
+  if (!host.open) return;
+  const now = Date.now(), keys = [...m.pages.keys()].sort(), signal = hasSignal(ch);
   const notes = [];
-  if (error) notes.push(lamp("bad", error));
-  if (!signal) notes.push(lamp("warn", "no signal"));
-  if (!keys.length) notes.push("waiting for data …");
+  if (m.error) notes.push(lamp("bad", m.error));
+  if (!signal && keys.length) notes.push(lamp("warn", "no signal: last data received"));
+  if (signal && !keys.length && hasUserData(ch)) notes.push("waiting for data …");
   // SCHOEPS console mode uses the right subchannel's user bits for text
-  if (ud.differ) notes.push("The subchannels differ (console mode?); shown is the left one.");
-  $("#udnote").innerHTML = notes.join(" &nbsp; ") || "Updated about once a second.";
+  if (m.differ) notes.push("The subchannels differ (console mode?); shown is the left one.");
+  $(".udnote", host).innerHTML = notes.join(" &nbsp; ") || (keys.length ? "Updated about once a second." : "");
   const list = rows => `<dl class="csdl">${rows.map(([k, v, s]) =>
     `<dt>${escapeHtml(k)}</dt><dd class="${s}">${escapeHtml(v)}</dd>`).join("")}</dl>`;
   let html = "";
   // the flags of the most recent block, preferably of the status page
-  const latest = ud.pages.get("0") ?? ud.pages.get(keys[0]);
-  if (latest) html += `<section><h3>Current state</h3>${list(AES42.common(latest.block))}</section>`;
+  const latest = m.pages.get("0") ?? m.pages.get(keys[0]);
+  if (latest) html += `<section class="${signal ? "" : "stale"}"><h4>Current state</h4>${list(AES42.common(latest.block))}</section>`;
   for (const k of keys) {
-    const {block, time} = ud.pages.get(k), p = AES42.page(block);
+    const {block, time} = m.pages.get(k), p = AES42.page(block);
     if (AES42.pageOf(block) === 3 && !block.slice(1, 23).some(x => x)) continue;    // reserved and empty
-    html += `<section class="${now - time > UD_STALE_MS ? "stale" : ""}"><h3>${p.title}</h3>${list(p.rows)}</section>`;
+    html += `<section class="${now - time > UD_STALE_MS ? "stale" : ""}"><h4>${p.title}</h4>${list(p.rows)}</section>`;
   }
-  $("#udpages").innerHTML = html;
-  renderSettings();
+  $(".udpages", host).innerHTML = html;
+  renderSettings(m);
 }
 
 // --- remote settings of the microphone --------------------------------------
@@ -368,19 +406,19 @@ const UD_CONFIRM_MS = 3000;
 const remoteSet = LETTERS.map(() => ({}));      // per channel: command byte -> data byte last sent
 
 // the value of a setting, or null if unknown
-function settingValue(s, status) {
+function settingValue(m, s, status) {
   if (s.report) return AES42.getField(s, s.report(status));
-  if (s.fromSignal) return AES42.optionsOf(s, status).find(([, t]) => t === micRate(ud.ch))?.[0] ?? null;
-  const data = remoteSet[ud.ch][s.cmd];
+  if (s.fromSignal) return AES42.optionsOf(s, status).find(([, t]) => t === micRate(m.ch))?.[0] ?? null;
+  const data = remoteSet[m.ch][s.cmd];
   return data == null ? null : AES42.getField(s, data);
 }
 
-function renderSettings() {
-  const sec = $("#udset"), status = ud.pages.get("0")?.block, cmd = ctl(`AES ${LETTERS[ud.ch]} Remote Command`);
+function renderSettings(m) {
+  const host = panel(m.ch), sec = $(".udset", host), status = m.pages.get("0")?.block, cmd = ctl(`AES ${LETTERS[m.ch]} Remote Command`);
   if (!status || !cmd) return;
   // build the fields only when the set of features changes, so that an open
   // selection isn't torn down by the updates
-  const key = [ud.ch, ...status.slice(3, 6), status[9], status[12]].join();
+  const key = [...status.slice(3, 6), status[9], status[12]].join();
   if (sec.dataset.key !== key) {
     sec.dataset.key = key;
     const fields = $(".fields", sec), buttons = $(".buttons", sec);
@@ -401,7 +439,7 @@ function renderSettings() {
         Object.assign(e, {type: "number", min: s.min, max: s.max, placeholder: "not reported"});
       }
       e.dataset.setting = s.id;
-      e.onchange = () => changeSetting(s, e);
+      e.onchange = () => changeSetting(m, s, e);
       row.append(e);
       if (s.unit && has) row.append(s.unit);
       fields.append(row);
@@ -410,34 +448,40 @@ function renderSettings() {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = a.label;
-      b.onclick = () => micAction(a);
+      b.onclick = () => micAction(m, a);
       buttons.append(b);
     }
+    const con = document.createElement("button");
+    con.type = "button";
+    con.className = "console";
+    con.textContent = "Console …";
+    con.hidden = !AES42.hasConsole(status);
+    con.onclick = () => openConsole(m.ch);
+    buttons.append(con);
     sec.hidden = false;
   }
-  const on = !!ctl(`AES ${LETTERS[ud.ch]} Phantom Power Switch`)?.value?.[0];
-  const mode2 = ctl(`AES ${LETTERS[ud.ch]} Remote Mode`)?.value?.[0] === 0;
+  const on = !!ctl(`AES ${LETTERS[m.ch]} Phantom Power Switch`)?.value?.[0];
+  const mode2 = ctl(`AES ${LETTERS[m.ch]} Remote Mode`)?.value?.[0] === 0;
   const why = readOnly ? "The server is read-only." : !on ? "Needs phantom power." : !mode2 ? "Needs remote control mode 2." : "";
-  const con = $("#ud .console");
-  con.hidden = !AES42.hasConsole(status);
+  const con = $(".console", sec);
   con.disabled = !!why || !ctl("Console Channel");
   con.title = why || (ctl("Console Channel") ? "" : "needs a newer driver");
-  $("#udsetnote").textContent = why || "Changes are sent at once. “Not reported”: the microphone doesn’t report this setting; shown is what was last set here.";
+  $(".udsetnote", sec).textContent = why || "Changes are sent at once. “Not reported”: the microphone doesn’t report this setting; shown is what was last set here.";
   for (const s of AES42.SETTINGS) {
     const e = $(`[data-setting="${s.id}"]`, sec);
     if (!e) continue;
-    let v = settingValue(s, status);
+    let v = settingValue(m, s, status);
     if (e.tagName === "OUTPUT") {
       e.textContent = s.options ? AES42.optionsOf(s, status).find(([i]) => i === v)?.[1] ?? "?" : `${v} ${s.unit ?? ""}`;
       continue;
     }
     e.disabled = !!why;
-    const p = ud.pending[s.id];
+    const p = m.pending[s.id];
     if (p) {
-      if (v === p.value) delete ud.pending[s.id];
+      if (v === p.value) delete m.pending[s.id];
       else if (Date.now() < p.until) continue;          // not confirmed yet
       else {
-        delete ud.pending[s.id];
+        delete m.pending[s.id];
         toast(`${s.label}: the microphone didn't take the value`);
       }
     }
@@ -445,41 +489,39 @@ function renderSettings() {
   }
 }
 
-async function sendRemote(...pairs) {
-  return write(ctl(`AES ${LETTERS[ud.ch]} Remote Command`).numid, AES42.packet(pairs));
+async function sendRemote(m, ...pairs) {
+  return write(ctl(`AES ${LETTERS[m.ch]} Remote Command`).numid, AES42.packet(pairs));
 }
 
-async function changeSetting(s, e) {
-  const session = ud, status = ud.pages.get("0").block, max = (1 << s.bits) - 1;
-  if (e.value === "") return renderSettings();
+async function changeSetting(m, s, e) {
+  const status = m.pages.get("0").block, max = (1 << s.bits) - 1;
+  if (e.value === "") return renderSettings(m);
   const v = Math.min(s.max ?? max, Math.max(s.min ?? 0, Math.round(Number(e.value)) || 0));
   e.value = v;
   // the other fields of the same data byte stay as they are: as just set, as
   // reported, or else at their defaults (0)
-  const waiting = AES42.SETTINGS.filter(o => o.cmd === s.cmd && ud.pending[o.id]);
-  let data = s.report ? s.report(status) : remoteSet[ud.ch][s.cmd] ?? 0;
-  for (const o of waiting) data = AES42.setField(o, data, ud.pending[o.id].value);
+  const waiting = AES42.SETTINGS.filter(o => o.cmd === s.cmd && m.pending[o.id]);
+  let data = s.report ? s.report(status) : remoteSet[m.ch][s.cmd] ?? 0;
+  for (const o of waiting) data = AES42.setField(o, data, m.pending[o.id].value);
   const present = [s.cmd, data];
   data = AES42.setField(s, data, v);
-  if (s.report || s.fromSignal) ud.pending[s.id] = {value: v, until: Date.now() + UD_CONFIRM_MS};
+  if (s.report || s.fromSignal) m.pending[s.id] = {value: v, until: Date.now() + UD_CONFIRM_MS};
   // The CMD 42 ignores a value it was sent before, even if it has reset the
   // setting meanwhile (preattenuation, by a change of the sampling rate). So
   // the reported state goes first, which changes nothing.
-  const ok = await sendRemote(...(s.report ? [present] : []), [s.cmd, data]);
-  if (ud !== session) return;
-  if (!ok) delete ud.pending[s.id];
-  else if (!s.report) remoteSet[ud.ch][s.cmd] = data;
-  renderSettings();
+  const ok = await sendRemote(m, ...(s.report ? [present] : []), [s.cmd, data]);
+  if (!ok) delete m.pending[s.id];
+  else if (!s.report) remoteSet[m.ch][s.cmd] = data;
+  renderSettings(m);
 }
 
-async function micAction(a) {
+async function micAction(m, a) {
   if (!confirm(a.ask)) return;
-  const session = ud;
-  if (!await sendRemote(a.pair)) return;
-  if (a.resets) { remoteSet[ud.ch] = {}; ud.pending = {}; }
-  renderSettings();
+  if (!await sendRemote(m, a.pair)) return;
+  if (a.resets) { remoteSet[m.ch] = {}; m.pending = {}; }
+  renderSettings(m);
   if (a.done) setTimeout(() => {
-    if (ud === session && !a.done(ud.pages.get("0").block)) toast(`${a.label}: the microphone didn't react`);
+    if ($(".udfold", panel(m.ch)).open && !a.done(m.pages.get("0").block)) toast(`${a.label}: the microphone didn't react`);
   }, UD_CONFIRM_MS);
 }
 
@@ -707,7 +749,6 @@ function setConn(state, text) {
 let toastTimer;
 function toast(msg, ms = 6000) {
   const t = $("#toast");
-  ($("dialog[open]") ?? document.body).append(t);      // an open dialog covers everything outside it
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toastTimer);
@@ -718,3 +759,4 @@ buildChannels();
 buildTx();
 events();
 poll();
+sampleMics();

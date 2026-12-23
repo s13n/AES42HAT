@@ -33,30 +33,38 @@ playback" (internal loopback) records the channel's own playback signal instead 
 input. Both can be switched while audio is running. They need a driver with the
 controls `AES x Transmit Source` and `AES x Internal Loopback Switch`.
 
-"Mic sync (mode 2)" is only offered while the microphone runs at the card's
-sampling rate, as it can't be synchronized otherwise. If the rate in the
-received channel status differs from `Sample Rate`, or the deviation is at the
-limit of its range (±327.67 ppm) or invalid despite a signal, the switch is disabled and the reason is shown
-next to it. If synchronization is on already, a warning appears instead and it
-can still be switched off; the page doesn't switch it off by itself, as the
-card's rate can change with every stream. Without a signal the switch stays
-available.
+"Mic sync" is only offered if the microphone advertises mode 2 synchronization
+in its AES42 status and runs at the card's sampling rate, as it can't be
+synchronized otherwise. The rate doesn't fit if the one in the received channel
+status differs from `Sample Rate`, or if the deviation is at the limit of its
+range (±327.67 ppm) or invalid despite a signal. The switch is then disabled,
+also while there is no signal or no status yet, and the reason is shown next to
+it. If synchronization is on already, it can still be switched off, with an amber
+warning if it can't work; the page doesn't switch it off by itself, as the card's
+rate can change with every stream.
 
-The received channel status is shown once while both subchannels agree, else
-for left and right.
+"Remote control" doesn't offer mode 3: no microphone advertises it yet, and the
+controller's firmware doesn't support it. If it was set by other means, it is
+shown and can be left.
 
-"AES42 status and settings" opens a window with the status that an AES42 microphone sends
+The received channel status and the AES42 status and settings are collapsed
+panels in each channel. The channel status is shown once while both subchannels
+agree, else for left and right; the title only reports what is unusual (no
+signal, consumer format, wrong CRCC, subchannels differ).
+
+"AES42 status and settings" shows the status that an AES42 microphone sends
 in the user bits (AES42 annex D): current state (limiting, overload, mute, gain
-reduction), settings, features, type, serial number and versions. The button is
-active while a signal with user data is received. The microphone sends most
-pages only once a second, in a single block, so the window samples the user
-data in quick succession (`/api/sample`) and keeps the latest block of each
-page; pages not received for 6 s are dimmed.
+reduction), settings, features, type, serial number and versions. The
+microphone sends most pages only once a second, in a single block, so the page
+samples the user data in quick succession (`/api/sample`) and keeps the latest
+block of each page; pages not received for 6 s are dimmed. While the panel is
+collapsed, it only samples until it has the status page, which tells what the
+microphone supports.
 
-The same window sets what the microphone supports remote commands for (AES42
+The same panel sets what the microphone supports remote commands for (AES42
 annex A), according to the features it reports. Changes are sent at once. The
 settings of the direct commands (preattenuation, pattern, low-cut, gain, peak
-limiter, mute) and the sampling rate are reported back, so the window shows the
+limiter, mute) and the sampling rate are reported back, so the panel shows the
 microphone's actual state and tells if a value wasn't taken. The others show
 "not reported" until set, then the last value set in this browser window; it is
 forgotten when the signal goes away. Settings that share a data byte with one
@@ -66,7 +74,7 @@ microphone ask for confirmation. "Reset" uses command 4 where supported, as the
 CMD 42 (software 03.00) ignores the resets of command 0.
 
 If the microphone reports support for the SCHOEPS console mode, "Console …" in
-that window opens its console in a browser window of its own, a terminal
+that panel opens its console in a browser window of its own, a terminal
 (`static/console.html`). It needs phantom power and remote control mode 2.
 Copy with Ctrl+C (with text selected), Ctrl+Shift+C or the context menu; paste
 with Ctrl+V or the context menu. Without a selection, Ctrl+C only stops text

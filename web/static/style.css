@@ -172,29 +172,21 @@ form.txch.dirty .dirtyline { visibility: visible; }
 .rxcs h4 { margin: 8px 0 4px; font-size: 12px; color: var(--muted); font-weight: 500; }
 .rxcs p.warn { color: var(--warn); margin: 0 0 4px; }
 .rxcs.stale dd { opacity: 0.55; }
-.udrow { margin: 10px 0 0; }
-#ud {
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  width: min(620px, calc(100vw - 32px));
-  max-height: calc(100vh - 48px);
-  padding: 14px 18px 18px;
-}
-#ud::backdrop { background: rgb(0 0 0 / 0.35); }
-.udhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.udhead h2 { margin: 0; }
-.udhead .letter { color: var(--accent); }
-#udnote { margin: 6px 0 0; }
-#ud .csdl { grid-template-columns: 120px 1fr; align-items: baseline; }
-#ud .stale { opacity: 0.5; }
-#udset .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 6px 20px; margin-top: 8px; }
-#udset label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-#udset label > span { flex: 0 0 112px; color: var(--muted); }
-#udset select, #udset input { flex: 1; min-width: 0; }
-#udset p { margin: 0; }
-#udset .buttons { justify-content: flex-start; flex-wrap: wrap; margin-top: 12px; }
+.fold { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 10px; }
+.fold summary { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.fold summary::before { content: "▸"; color: var(--muted); }
+.fold[open] summary::before { content: "▾"; }
+.fold summary h3 { margin: 0; border: 0; padding: 0; }
+.fold > :not(summary) { margin-top: 8px; }
+.udfold p { margin: 0; }
+.udfold h4 { margin: 12px 0 4px; }
+.udfold .stale { opacity: 0.5; }
+.udpages .csdl { grid-template-columns: 112px minmax(0, 1fr); align-items: baseline; }
+.udset .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); gap: 6px 20px; margin-top: 8px; }
+.udset label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.udset label > span { flex: 0 0 112px; color: var(--muted); }
+.udset select, .udset input { flex: 1; min-width: 0; }
+.udset .buttons { justify-content: flex-start; flex-wrap: wrap; margin-top: 12px; }
 .channel { min-width: 0; }
 .buttons { display: flex; gap: 8px; justify-content: flex-end; }
 

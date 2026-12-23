@@ -53,23 +53,6 @@
   </section>
 </main>
 
-<dialog id="ud">
-  <div class="udhead">
-    <h2>AES42 microphone, channel <span class="letter"></span></h2>
-    <span class="spacer"></span>
-    <button type="button" class="console" hidden>Console …</button>
-    <button type="button" class="close">Close</button>
-  </div>
-  <p id="udnote" class="muted small"></p>
-  <section id="udset" hidden>
-    <h3>Settings</h3>
-    <p class="muted small" id="udsetnote"></p>
-    <div class="fields"></div>
-    <div class="buttons"></div>
-  </section>
-  <div id="udpages"></div>
-</dialog>
-
 <div id="toast" hidden></div>
 
 <template id="channel-tpl">
@@ -96,12 +79,25 @@
       <dt>Phantom power</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Phantom Power Switch"><span></span></label></dd>
       <dt>Phantom voltage</dt><dd><output data-ctl="AES $ Phantom Voltage" data-fmt="volt"></output></dd>
       <dt>Remote control</dt><dd><select data-ctl="AES $ Remote Mode"></select></dd>
-      <dt>Mic sync (mode 2)</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Mic Sync Switch"><span></span></label> <span class="syncnote small"></span></dd>
+      <dt>Mic sync</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Mic Sync Switch"><span></span></label> <span class="syncnote small"></span></dd>
     </dl>
 
-    <h3>Received channel status</h3>
-    <div class="rxcs"></div>
-    <p class="udrow"><button type="button" class="udbtn" disabled>AES42 status and settings</button></p>
+    <details class="fold rxfold">
+      <summary><h3>Received channel status</h3> <span class="rxnote small"></span></summary>
+      <div class="rxcs"></div>
+    </details>
+
+    <details class="fold udfold">
+      <summary><h3>AES42 status and settings</h3> <span class="udnone small"></span></summary>
+      <p class="udnote muted small"></p>
+      <section class="udset" hidden>
+        <h4>Settings</h4>
+        <p class="udsetnote muted small"></p>
+        <div class="fields"></div>
+        <div class="buttons"></div>
+      </section>
+      <div class="udpages"></div>
+    </details>
   </article>
 </template>
 

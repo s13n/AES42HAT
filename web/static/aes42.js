@@ -150,11 +150,14 @@ const AES42 = (() => {
   // SCHOEPS console mode supported (page 0)
   const hasConsole = b => !!(b[5] & 0x40);
 
+  // mode 2 synchronization supported (page 0, table D.10)
+  const hasSync = b => !!(b[4] & 0x01);
+
   // title and rows of a page, without the common flags
   function page(b) {
     const p = pageOf(b);
     return {title: PAGES[p], rows: [status, identification, revisions, reserved][p](b)};
   }
 
-  return {pageOf, keyOf, common, page, SETTINGS, ACTIONS, getField, setField, optionsOf, packet, hasConsole};
+  return {pageOf, keyOf, common, page, SETTINGS, ACTIONS, getField, setField, optionsOf, packet, hasConsole, hasSync};
 })();
