@@ -63,8 +63,8 @@ State: 2026-12-23.
     source selection.
   - The ratio can't be trimmed in hybrid mode either: every change, even by 1 LSB,
     unlocks for 2..5 ms and moves the phase by about 7.5 frames.
-  - If it persists: put GPCLK2 on RCLK also for AES sources, and steer it by the
-    phase of the AES input, as `aes42hat-ptpd` does for PTP.
+  - Avoided on the Pi 5 and CM5: MCLK comes from the Pi for AES sources, too, see "Following
+    an AES input" below. It remains for other hosts and for the word clock input.
 - **THAT7200** as a further option, if it is ever released.
 
 ### Master clock from the Pi
@@ -110,13 +110,40 @@ CS2500. For the next revision:
   keeps the two outputs from driving against each other.
 - The synthesizer might be dispensable, see the next section.
 
+#### Following an AES input
+
+Measured on 2026-12-23 on the same board: `aes42hat-ptpd` steers the audio PLL by the phase of
+an AES input, which the controller measures. Source: CMD 42 on input A, running freely, time
+constant 5 s. Phase error as the servo sees it, with the prototype:
+
+| Rate | rms | max | Duration | Drift of the phase |
+|---|---|---|---|---|
+| 48 kHz | 17 ns | 81 ns | 98 s | 0.000 ppm in 45 s (final version) |
+| 96 kHz, 12 s of it with 4 busy loops on the 4 cores | 33 ns | 96 ns | 26 s | 0.008 ppm in 10 s |
+| 192 kHz | 19 ns | 130 ns | 26 s | 0.000 ppm in 10 s |
+
+With a time constant of 12 s: 31 ns rms at 48 kHz; with 2 s, the loop is unstable there, since the
+measurement window alone takes 256 ms. The CS2000, locked to the same input at 48 kHz, drifted by
+0.535 ppm in 15 s.
+
+Jitter of MCLK at 48 kHz, rms, measured as above:
+
+| MCLK from | 60..700 Hz | 0.7..10 kHz | 10..100 kHz | 0.1..1.4 MHz | Largest line up to 24 kHz |
+|---|---|---|---|---|---|
+| CS2000, locked to AES A | 18..35 ps | 11..14 ps | 72..78 ps | 179..183 ps | 15 ps at 310 Hz (−117 dB) |
+| audio PLL, steered to AES A | 3..5 ps | 3..12 ps | 16..30 ps | 36..38 ps | 3.5 ps at 290 Hz (−130 dB) |
+
+So the steering adds nothing visible to the jitter of the PLL. Still open: other sources, in
+particular with jitter; offsets beyond about 40 ppm (simulated only, up to 250 ppm); long runs.
+
 ### Omitting the clock synthesizer (idea)
 
 If the external 10 MHz reference isn't needed, a future version could do without the
 synthesizer: the controller does all phase comparisons, and a program on the host
 steers the audio PLL that makes MCLK, also when one of the AES inputs is the clock source.
-`aes42hat-ptpd` does this for PTP already, except that the Pi takes the
-timestamps there. Nothing of this is tested for AES inputs yet.
+On the Pi 5 and CM5, `aes42hat-ptpd` does this since 2026-12-23 for AES sources, see
+"Following an AES input" above, and for PTP, except that the Pi takes the timestamps there.
+Only the word clock input still needs the synthesizer on these hosts.
 
 In favour:
 
@@ -132,22 +159,23 @@ To be solved:
 
 - **Word clock input:** the controller has to measure its phase, too. RCLK could go to
   `CLKIN` directly instead of through the synthesizer's AUX_OUT; this gives the
-  frequency today, but no phase. See "PPS input for the controller" for a capture input.
+  frequency today, but no phase. See "PPS input for the controller" for a capture input on
+  FTM0 CH1, which requires moving the transmit delay to an MRT channel.
 - **ACLK:** it comes from AUX_OUT. To be checked: whether anything else needs it.
-- **Jitter tolerance and bandwidth** of a servo that runs on the host at about one
-  correction per measurement, with real sources, and its behaviour under CPU load.
+- **Jitter tolerance** of the servo with sources that have more jitter than the CMD 42.
 - **Start:** without MCLK, the receivers have no reference. MCLK is only there once
-  the driver runs, and the servo must be able to pull in from there.
+  the driver runs; the servo pulls in from there. Without the servo, an AES source couldn't be
+  followed at all, while today the CS2000 takes over.
 - **Other hosts:** it takes a host with a finely adjustable, clean clock on GPIO4. The Pi 4
-  and older are untested in this respect.
+  and older are untested in this respect, and depend on the synthesizer today. So it has to stay
+  as an option as long as they are to be supported.
 - **Standalone operation without a Pi:** the configuration "power supply and
   synchronizer" (see below) needs a local clock. Without the synthesizer, at least an audio
   crystal oscillator would be needed for it.
 
-It can be tried on rev 0.2 without a change to the board: extend the servo to use the
-controller's phase of an AES input as its error signal, with `Master Clock` = `Host`, and
-compare with the CS2000 locked to the same input. If that works, the synthesizer can become
-an option that is only fitted for the 10 MHz reference and other hosts.
+The trial on rev 0.2 went well, so for the Pi 5 and CM5 the synthesizer can become an option that
+is only fitted for the 10 MHz reference, the word clock input (until the controller measures
+its phase) and other hosts.
 
 ## PPS input for the controller (not decided)
 
@@ -158,9 +186,20 @@ measured 250 ns rms, plus a constant offset of 41.6 µs that has to be
 calibrated. A capture in the controller's FTM0 timebase, interpolated between
 the neighbouring BLS captures, would bring this down to tens of ns.
 
-Only FTM0 channel 1 is free: CH0 captures BLS, CH2..CH5 the INTx signals, and
-FTM1 drives MODA..MODD. CH1 can use pin P0_18 (MISO), P1_2 (~CSC) or P0_16
-(MODB). Two options:
+Only FTM0 channel 1 can be made available: CH0 captures BLS, CH2..CH5 the INTx
+signals, and FTM1 drives MODA..MODD. The firmware uses CH1 internally, without a
+pin, see the next paragraph. As an input, CH1 can use pin P0_18 (MISO), P1_2 (~CSC) or P0_16
+(MODB).
+
+**Firmware change needed for CH1:** its compare function delays the transmit block
+sequences by 70 µs after BLS (`Clkmgr`, see "SPI transfer scheduling" in
+[fw/Readme.md](../fw/Readme.md)). When CH1 is used to measure the phase of an external word
+clock input (or of a PPS), this delay has to move to a channel of the multi-rate timer
+(MRT), which the firmware doesn't use yet. The MRT counts from its start, not from the
+captured BLS edge, so the time elapsed since that edge has to be subtracted. Not tried
+yet; check for overruns of the transmit blocks at 192 kHz afterwards.
+
+Two options for the input:
 
 - **Dedicated PPS input on FTM0 CH1** (proposal). Free one of the three pins by
   moving its function: MISO and ~CSC can be moved through the switch matrix,

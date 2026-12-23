@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""aes42hat-ptpd: lock the AES42HAT to PTP time.
+"""aes42hat-ptpd: lock the AES42HAT to PTP time, or to an AES input.
 
 With the mixer control "Clock Source" at "PTP", the transmit clock comes from
 the Pi. "Master Clock" tells how: with "Host", the audio PLL of the RP1 makes
@@ -19,16 +19,28 @@ so that the transmit blocks line up with the PTP time grid:
 
 The nominal setting comes from the clock framework (the PLL's rate as set by the
 driver, or parent rate / nominal sampling rate from the mixer control "Sample
-Rate"), so a rate change by an application is followed. The daemon only acts
-while "Clock Source" is PTP; when it stops it restores the nominal setting.
-Runs as root.
+Rate"), so a rate change by an application is followed. When the daemon stops
+with "Clock Source" at PTP, it restores the nominal setting.
+
+With "Clock Source" at "AES A".."AES D", the daemon steers the audio PLL so that
+the phase of that input against the transmitted signal, as measured by the
+HAT's controller, stays at a whole number of frames. The interface is the
+driver's sysfs attribute "servo": the daemon reports its state there at least
+once a second, and the driver takes MCLK from the Pi for an AES source only
+while it does so, else from the CS2000. Reading it gives the phase and the
+frequency deviation once per measurement window (64 blocks, 256 ms at 48 kHz).
+At the start and after a loss of the signal, the daemon waits until the deviation
+is steady, holding the last frequency. When it stops, the PLL stays where it is.
+
+Needs the RP1, i.e. a Pi 5 or CM5; ends at once on other models, where the
+CS2000 makes MCLK. Runs as root.
 
 Measured on a CM5 (2026-12-21): pull-in from 1.4 ms in about 50 s, then
 about 0.2 us rms phase error against PTP time (the servo's own view); with the
 audio PLL about the same (2026-12-23, 48 kHz).
 """
 
-import argparse, fcntl, mmap, os, re, signal, statistics, struct, subprocess, sys, threading, time
+import argparse, collections, fcntl, glob, mmap, os, re, select, signal, statistics, struct, subprocess, sys, threading, time
 
 # RP1 clocks block (/dev/mem), registers of GPCLK2 and the audio PLL, see drivers/clk/clk-rp1.c
 RP1_CLOCKS = 0x1f00018000
@@ -43,6 +55,16 @@ PHC_SAMPLES = 5
 
 PULL_IN_LIMIT = 50e-6       # fractional frequency of the proportional term
 CORR_LIMIT = 200e-6         # total correction
+
+# AES sources
+SERVO_ATTR = '/sys/bus/i2c/drivers/aes42hat/*/servo'
+AES_CORR_LIMIT = 300e-6     # the driver leaves sources beyond 250 ppm to the CS2000
+AES_DEV_LIMIT = 320e-6      # the controller's reading ends at 327: another rate, or nonsense
+AES_STEADY = 8, 1.0, 3e-6   # to start: windows, s, and range of their deviations
+AES_PATIENCE = 5.0          # s, then a source with more jitter has to do
+AES_JUMP = 0.5              # frames: a new target instead of pulling in from there
+AES_LOCK, AES_UNLOCK = 0.1, 0.2     # frames
+AES_LOCK_WINDOWS = 8
 
 
 def log(*a):
@@ -100,6 +122,12 @@ class AudioPll(Actuator):
             return
         self.wr(PLL_AUDIO_FBDIV_FRAC, n & 0xffffff)
 
+    def get(self):
+        """The offset in effect, 0 if the setting has nothing to do with it."""
+        n = self.rd(PLL_AUDIO_FBDIV_INT) << 24 | self.rd(PLL_AUDIO_FBDIV_FRAC) & 0xffffff
+        y = n / (self.fbdiv * (1 << 24)) - 1
+        return y if abs(y) <= AES_CORR_LIMIT else 0.0
+
 
 class Mixer:
     def __init__(self, card):
@@ -124,7 +152,7 @@ class Edges(threading.Thread):
         super().__init__(daemon=True)
         self.p = subprocess.Popen(['stdbuf', '-oL', 'gpiomon', '--event-clock', 'realtime', '-e', 'rising',
                                    '--format', '%S', line], stdout=subprocess.PIPE, text=True)
-        self.buf, self.lock = [], threading.Lock()
+        self.buf, self.lock = collections.deque(maxlen=8000), threading.Lock()  # nobody takes them with an AES source
 
     def run(self):
         for line in self.p.stdout:
@@ -137,7 +165,8 @@ class Edges(threading.Thread):
 
     def take(self):
         with self.lock:
-            b, self.buf = self.buf, []
+            b = list(self.buf)
+            self.buf.clear()
         return b
 
 
@@ -174,7 +203,7 @@ class Servo:
         self.actuators = {'CS2000': Gpclk2(), 'Host': AudioPll()}
         self.act = None
         self.mixer = Mixer(args.card)
-        self.fd = os.open(args.phc, os.O_RDONLY)
+        self.fd = None
         self.edges = Edges(args.bls)
         self.edges.start()
         self.pts = []
@@ -230,9 +259,20 @@ class Servo:
             log(f'PTP clock source active: {rate} Hz, {nominal}')
         elif not active and self.active:
             log('PTP clock source inactive')
+            if self.master_clock() is self.actuators['Host']:
+                # in case set() has just crossed a clock change by the driver
+                self.actuators['Host'].nominal(rate)
+                self.actuators['Host'].set(0)
         self.active = active
 
     def step(self):
+        if not self.active:
+            time.sleep(1)
+            self.check_mode()
+            self.pts = []
+            return
+        if self.fd is None:
+            self.fd = os.open(self.args.phc, os.O_RDONLY)
         # PHC <-> realtime mapping: 10 readings per second, robust line fit over 3 s
         for _ in range(10):
             time.sleep(0.1)
@@ -279,6 +319,173 @@ class Servo:
             self.errs = []
 
 
+class AesServo:
+    """Steers the audio PLL by the phase of an AES input, see the top."""
+    def __init__(self, args, pll):
+        self.args, self.pll = args, pll
+        w = 2 * 3.141592653589793 / args.aes_tau
+        self.kp, self.ki = 2 * args.aes_zeta * w, w * w     # error in s -> fractional frequency
+        self.fd = None
+        self.key = None         # channel and rate being followed
+        self.y = self.integ = 0.0
+        self.last = 0.0         # the frequency while it was locked
+        self.errs = []
+
+    def report(self, state):
+        """Tell the driver; without its attribute, there is nothing to do."""
+        try:
+            if self.fd is None:
+                path = glob.glob(SERVO_ATTR)
+                if not path:
+                    return False
+                self.fd = os.open(path[0], os.O_RDWR)
+                self.poll = select.poll()
+                self.poll.register(self.fd, select.POLLPRI | select.POLLERR)
+            os.pwrite(self.fd, state.encode(), 0)
+            return True
+        except OSError:         # driver unbound or reloaded
+            self.close()
+            return False
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+        self.fd = None
+
+    def read(self):
+        """None if there is nothing to steer, else (run, channel, rate, window
+        count, phase in frames or None, deviation)"""
+        try:
+            f = os.pread(self.fd, 128, 0).decode().split()
+        except OSError:
+            self.close()
+            return None
+        if len(f) != 6:
+            return None
+        ok = f[4] != '-'
+        return (f[0] == 'run', f[1], int(f[2]), int(f[3]),
+                int(f[4]) / 65536 if ok else None, int(f[5]) * 1e-8 if ok else None)
+
+    def acquire(self, why=None):
+        if why:
+            log(f'AES {self.key[0]}: {why}')
+        self.target = None
+        self.devs = []
+        self.good = 0
+        self.locked = False
+
+    def run(self):
+        """Follow the AES source as long as there is one."""
+        if not self.report('unlocked'):
+            return
+        r = self.read()
+        if r is None:
+            return
+        count = None
+        while r is not None:
+            if r[1:3] != self.key:
+                self.key = r[1:3]
+                nominal = self.pll.nominal(self.key[1])
+                self.y = self.integ = self.last = self.pll.get()        # e.g. after a restart of the daemon
+                self.held = False
+                self.errs = []
+                self.acquire()
+                log(f'AES {self.key[0]} clock source active: {self.key[1]} Hz, {nominal}')
+            if r[3] != count:
+                count = r[3]
+                self.window(time.monotonic(), *r[:1], *r[4:])
+            if not self.report('locked' if self.locked else 'unlocked'):
+                break
+            self.poll.poll(500)
+            r = self.read()
+        log(f'AES {self.key[0]} clock source inactive')
+        self.key = None
+        # in case set() has just crossed a clock change by the driver
+        try:
+            self.pll.nominal(0)
+            if self.host():
+                self.pll.set(0)
+        except OSError:
+            pass
+
+    def window(self, t, run, p, dev):
+        """Evaluate a measurement window: phase p in frames, positive: our clock ahead."""
+        rate = self.key[1]
+        if not run or p is None or abs(dev) > AES_DEV_LIMIT:
+            if not self.held:
+                self.y = self.integ = self.last     # not what a failing signal has made of it
+                self.pll.set(self.y)
+                self.acquire(f'no usable signal, holding {self.y * 1e6:+.3f} ppm')
+            self.held = True
+            self.devs = []
+            return
+        self.held = False
+        if self.target is None:
+            n, span, spread = AES_STEADY
+            self.devs.append((t, dev))
+            # the shortest run of windows up to now that is long enough
+            i = max((i for i in range(len(self.devs) - n + 1) if t - self.devs[i][0] >= span), default=None)
+            if i is None:
+                return
+            d = [x for _, x in self.devs[i:]]
+            if max(d) - min(d) > spread and t - self.devs[0][0] < AES_PATIENCE:
+                return
+            self.integ = self.limit(self.y + statistics.median(d))
+            self.target, self.settle = p, 2
+            log(f'AES {self.key[0]}: frequency offset {self.integ * 1e6:+.3f} ppm')
+            self.y = self.integ
+            self.pll.set(self.y)
+            return
+        if self.settle:                 # windows from before the correction
+            self.settle -= 1
+            self.target, self.prev, self.t = round(p), p, t
+            return
+        p += 192 * round((self.prev - p) / 192)     # the phase wraps at half a block
+        self.prev = p
+        e = p - self.target
+        if abs(e) > AES_JUMP:
+            self.y = self.integ = self.last
+            self.pll.set(self.y)
+            self.acquire(f'phase off by {e:+.1f} frames, starting again')
+            return
+        self.good = min(self.good + 1, AES_LOCK_WINDOWS) if abs(e) < (AES_UNLOCK if self.locked else AES_LOCK) else 0
+        locked = self.good >= AES_LOCK_WINDOWS
+        if locked != self.locked:
+            log(f'AES {self.key[0]}: ' + ('locked' if locked else 'lock lost'))
+            self.errs, self.t_lock = [], t
+        self.locked = locked
+        if locked:
+            self.last = self.integ
+        e /= rate
+        dt, self.t = min(t - self.t, 1.0), t
+        self.integ = self.limit(self.integ - self.ki * e * dt)
+        self.y = self.limit(self.integ - self.kp * e)
+        self.pll.set(self.y)
+        if self.args.verbose:
+            log(f'err {e * 1e9:+.0f} ns  corr {self.y * 1e6:+.4f} ppm')
+        if not locked or t - self.t_lock < 3 * self.args.aes_tau:   # without the pull-in
+            return
+        self.errs.append((t, e))
+        if t - self.errs[0][0] >= self.args.report:
+            x = [v for _, v in self.errs]
+            rms = (sum(v * v for v in x) / len(x)) ** 0.5
+            log(f'AES {self.key[0]}: phase error last {self.args.report} s: mean {statistics.mean(x) * 1e9:+.0f} ns, '
+                f'rms {rms * 1e9:.0f} ns, max {max(map(abs, x)) * 1e9:.0f} ns; correction {self.y * 1e6:+.3f} ppm')
+            self.errs = []
+
+    @staticmethod
+    def limit(y):
+        return max(-AES_CORR_LIMIT, min(AES_CORR_LIMIT, y))
+
+
+def has_rp1():
+    try:
+        with open('/proc/device-tree/compatible', 'rb') as f:
+            return b'brcm,bcm2712' in f.read().split(b'\0')
+    except OSError:
+        return False
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--phc', default='/dev/ptp1', help='PTP hardware clock steered by the PTP daemon (default /dev/ptp1, the MAC)')
@@ -286,6 +493,9 @@ def main():
     ap.add_argument('--bls', default='GPIO13', help='GPIO line of BLS (default GPIO13)')
     ap.add_argument('--tau', type=float, default=20.0, help='loop time constant in s (default 20)')
     ap.add_argument('--zeta', type=float, default=0.7, help='loop damping (default 0.7)')
+    ap.add_argument('--aes-tau', type=float, default=5.0,
+                    help='loop time constant for an AES source in s (default 5; 2 is unstable at 48 kHz)')
+    ap.add_argument('--aes-zeta', type=float, default=0.8, help='loop damping for an AES source (default 0.8)')
     ap.add_argument('--report', type=int, default=60, help='seconds between status lines (default 60)')
     ap.add_argument('--bracket-factor', type=float, default=None,
                     help='keep PHC readings up to this multiple of the narrowest bracket (default 1, 100 for a PHY clock)')
@@ -294,17 +504,28 @@ def main():
     if args.bracket_factor is None:
         args.bracket_factor = 1.0 if args.phc.endswith('ptp1') else 100.0
 
+    if not has_rp1():
+        log('no RP1 (Pi 5 or CM5): the clock synthesizer makes MCLK, nothing to steer')
+        return
+
     servo = Servo(args)
+    aes = AesServo(args, servo.actuators['Host'])
+    aes.host = lambda: servo.master_clock() is aes.pll
 
     def stop(signum, frame):
         servo.restore()
+        aes.report('off')
         log('stopped')
         sys.exit(0)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    log(f'aes42hat-ptpd: PHC {args.phc}, card {args.card}, BLS {args.bls}, tau {args.tau} s')
+    log(f'aes42hat-ptpd: PHC {args.phc}, card {args.card}, BLS {args.bls}, tau {args.tau} s, {args.aes_tau} s with an AES source')
     while True:
         try:
+            if not servo.active:
+                aes.run()               # returns at once without an AES source
+            else:
+                aes.report('unlocked')  # here, in case the source changes to AES
             servo.step()
         except OSError as e:
             log(f'error: {e}')

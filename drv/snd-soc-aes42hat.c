@@ -5,7 +5,7 @@
  * The HAT's control processor (I2C 0x74, "board control") configures the
  * four SRC4392 transceivers. MCLK, from which the HAT derives the I2S bit
  * and word clocks, comes from the clock synthesizer CS2000 (I2C 0x4f) or,
- * with the sources Internal and PTP on a Pi 5, from the host (see below).
+ * on a Pi 5, from the host (see below).
  * The HAT is clock provider on the I2S bus, the host is consumer.
  *
  * MCLK is 512, 256 or 128 times the sampling rate (single, double, quad
@@ -18,9 +18,12 @@
  * The mixer control "Clock Source" selects the clock source:
  * - Internal: MCLK comes from the host, else the CS2000 synthesizes it from
  *   its 10 MHz reference; hw_params sets the sampling rate.
- * - AES A..D: the recovered clock (RXCKO, divided by 8) of the channel's
- *   receiver drives RCLK, the CS2000's CLK_IN, and the CS2000 locks MCLK to
- *   it (hybrid PLL mode); falls back to the reference without CLK_IN.
+ * - AES A..D: MCLK comes from the host, steered by the user space servo
+ *   aes42hat-ptpd so that the phase of the input stays constant. Else (no
+ *   suitable host clock, or the servo isn't running) the recovered clock
+ *   (RXCKO, divided by 8) of the channel's receiver drives RCLK, the CS2000's
+ *   CLK_IN, and the CS2000 locks MCLK to it (hybrid PLL mode); falls back to
+ *   the reference without CLK_IN.
  * - Word Clock: the word clock input J94 drives RCLK (wien-gpios).
  * - PTP: MCLK comes from the host, else the host clock "gpclk" (GPCLK2 on
  *   GPIO6 of the Pi, pin state "rclk-gpclk") drives RCLK at the sampling rate
@@ -31,18 +34,29 @@
  * the received one (within 4 %), and streams can only open at that rate.
  * The source can't change while a stream is open. "External Rate" shows
  * the nominal rate of an AES or word clock source (else "none"), "Sample
- * Rate" the nominal rate in effect; both are read-only enums ("48 kHz"), "Clock Locked" the lock state of the CS2000
- * (always on with MCLK from the host).
+ * Rate" the nominal rate in effect; both are read-only enums ("48 kHz"), "Clock Locked" the lock state of the CS2000.
+ * With MCLK from the host, it is that of the servo for an AES source, else always on.
  *
  * MCLK from the host (RP1 of the Pi 5 / CM5): the audio PLL, through clk_i2s
  * and GPCLK0 on GPIO4, all with integer dividers. It has less jitter than the
- * CS2000, but can't lock to RCLK, so AES and word clock sources stay with the
- * CS2000. Needs the clocks "mclk" (GPCLK0), "mclk-i2s" (clk_i2s) and "mclk-pll"
+ * CS2000, but can't lock to RCLK, so the word clock source stays with the
+ * CS2000, and AES sources need the servo, see "servo" below. Needs the clocks "mclk" (GPCLK0), "mclk-i2s" (clk_i2s) and "mclk-pll"
  * (the PLL's VCO) and the pin state "mclk-gpclk"; without them, if clk_i2s
  * is in use, or with the module parameter host_mclk=0, MCLK comes from the
  * CS2000. "Master Clock" shows which one it is. CLK_OUT of the CS2000
  * and GPIO4 are connected without a series resistor: only one of them may
  * drive, see aes42hat_host_mclk_on() and _off(). AUX_OUT (ACLK) stays on.
+ *
+ * Servo for AES sources: the sysfs attribute "servo" of the I2C device. The
+ * servo writes its state at least once a second: "unlocked", "locked", or
+ * "off" when it stops. Only while it does so, the driver takes MCLK from the
+ * host for an AES source. If it stops, the PLL keeps its last frequency, and
+ * the CS2000 takes over as soon as no stream is open (a change of the driver of
+ * MCLK disturbs streams); the same the other way round when it starts. Reading
+ * gives "off" when there is nothing to steer, else "run" or, in holdover,
+ * "hold", then the channel, the nominal rate, a count of measurement windows,
+ * and the phase (1/65536 frame) and deviation (0.01 ppm) of the latest one, "- -" if
+ * invalid. poll() wakes up at every window.
  *
  * Per channel A..D: "AES x Phantom Power Switch", "AES x Remote Mode"
  * (AES42 mode 2 or 3), "AES x Mic Sync Switch" (mode 2 PLL), and read-only
@@ -111,8 +125,8 @@
  * user data of a block with parity or coding errors or loss of lock.
  *
  * Holdover: while an AES input is the clock source and its signal fails, the
- * driver runs MCLK from the internal reference, at the nominal rate as before,
- * and locks to the input again when it is back. Otherwise the clock would
+ * driver runs MCLK from the internal reference, at the nominal rate as before
+ * (from the host: at the last frequency), and locks to the input again when it is back. Otherwise the clock would
  * follow the receiver's recovered clock, which runs free at a wrong frequency
  * without a signal, and as MCLK is the receiver's reference, that would keep
  * it from locking to the signal again. The same if the CS2000 loses lock
@@ -238,9 +252,20 @@
 #define AES42HAT_RXCKOD		8		/* RXCKO divider for AES sources: phase-exact lock */
 #define AES42HAT_SNAP_PPM	40000		/* nominal rate window, 4 % */
 
+/* Servo for AES sources: gone after this time without a report; its lock
+ * state counts for less, since the source drifts away meanwhile */
+#define AES42HAT_SERVO_TIMEOUT	(10 * HZ)
+#define AES42HAT_SERVO_FRESH	(2 * HZ)
+/* Deviation up to which the host follows a source: the controller measures it
+ * up to 327 ppm. Beyond, the CS2000 does. */
+#define AES42HAT_SERVO_PPM	250
+
+/* Windows at another rate until the host takes it for a change of the source */
+#define AES42HAT_RATE_WINDOWS	3
+
 static bool host_mclk = true;
 module_param(host_mclk, bool, 0644);
-MODULE_PARM_DESC(host_mclk, "MCLK from the host's audio PLL for Internal and PTP, if available; from the next clock setup on (default: true)");
+MODULE_PARM_DESC(host_mclk, "MCLK from the host's audio PLL, if available; from the next clock setup on (default: true)");
 
 enum aes42hat_source {
 	SRC_INTERNAL, SRC_AES_A, SRC_AES_B, SRC_AES_C, SRC_AES_D, SRC_WORDCLOCK, SRC_PTP,
@@ -297,6 +322,7 @@ struct aes42hat_rx {
 	unsigned int good;		/* successive windows meeting the criteria */
 	s32 prev_phase;			/* phase of the previous window, if valid */
 	bool prev_valid;
+	s16 prev_dev;			/* deviation of that window, 0.01 ppm */
 	struct snd_kcontrol *kc_lock, *kc_bypass, *kc_err, *kc_muted;	/* for change notifications */
 	u8 automute;			/* AUTOMUTE_x: reasons to mute automatically */
 	u8 muted;			/* those in effect, as last read */
@@ -340,6 +366,12 @@ struct aes42hat {
 	bool hold_unfit;		/* CS2000 can't lock to the signal: not again with streams */
 	unsigned long lock_time;	/* jiffies when the AES source was locked to */
 	int streams;			/* open substreams */
+	bool servo_seen;		/* the servo reports: servo_time is valid */
+	bool servo_locked;		/* as it reported last */
+	unsigned long servo_time;	/* jiffies of that report */
+	bool host_unfit;		/* the host can't follow the AES source: CS2000 */
+	unsigned int other_rate;	/* successive windows at another rate, MCLK from the host */
+	u32 windows;			/* measurement windows evaluated */
 	bool ph_restore[AES42HAT_CHANNELS];	/* alsactl may switch phantom power on */
 	bool has_rxpath;		/* firmware with the receive path register */
 	bool has_mute;			/* firmware with the mute register */
@@ -363,6 +395,7 @@ struct aes42hat {
 };
 
 static void aes42hat_cs_sync(struct aes42hat *hat);
+static int aes42hat_rx_same_rate(struct aes42hat *hat, int ch, s16 dev);
 
 static unsigned int rate_mult(unsigned int rate)
 {
@@ -818,15 +851,31 @@ static int aes42hat_set_internal(struct aes42hat *hat, unsigned int rate)
 	return aes42hat_set_host(hat, rate) ? aes42hat_set_reference(hat, rate) : 0;
 }
 
+/* The servo for AES sources has reported within the given time */
+static bool aes42hat_servo_alive(const struct aes42hat *hat, unsigned long within)
+{
+	return READ_ONCE(hat->servo_seen) &&
+	       time_before(jiffies, READ_ONCE(hat->servo_time) + within);
+}
+
+/* Whether the host can make MCLK for an AES source, i.e. steered by the servo */
+static bool aes42hat_host_follows(const struct aes42hat *hat)
+{
+	return host_mclk && hat->pins_mclk && hat->has_rxpath && !hat->host_unfit &&
+	       aes42hat_servo_alive(hat, AES42HAT_SERVO_TIMEOUT);
+}
+
 /*
  * Lock to an external source; called with hat->lock held. With resume, the
  * clock is in holdover: streams may be running, so the rate can only change
- * without them.
+ * without them. An AES source is followed by the host if possible: the driver
+ * then only sets the nominal rate, and the servo does the rest.
  */
 static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src, bool resume)
 {
 	struct device *dev = &hat->ctl->dev;
 	int channel = src == SRC_WORDCLOCK ? -1 : src - SRC_AES_A;
+	bool host = channel >= 0 && (resume ? hat->mclk_on : aes42hat_host_follows(hat));
 	unsigned int nominal, mclk, rx_mult = 0;
 	u64 num, den;
 	long long rclk, fs;
@@ -834,8 +883,12 @@ static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src
 
 	if (src == SRC_WORDCLOCK && !hat->wien)
 		return -ENODEV;
-	/* Measure against the reference; from here on, MCLK comes from the CS2000 */
-	if (!resume) {
+	/* Measure against the clock that is going to follow the source */
+	if (host && !hat->mclk_on && aes42hat_set_host(hat, hat->rate ?: 48000)) {
+		hat->host_unfit = true;
+		host = false;
+	}
+	if (!resume && !host) {
 		ret = aes42hat_set_reference(hat, hat->rate ?: 48000);
 		if (ret)
 			return ret;
@@ -875,6 +928,26 @@ static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src
 	}
 	if (resume && nominal != hat->rate && hat->streams)
 		return -EBUSY;
+	if (host && abs(fs - nominal) * 1000000 > (long long)nominal * AES42HAT_SERVO_PPM) {
+		if (resume && hat->streams)
+			return -EBUSY;
+		dev_info(dev, "%s: %lld Hz is too far off for the host's clock\n",
+			 aes42hat_source_texts[src], fs);
+		hat->host_unfit = true;
+	} else if (host) {
+		if (nominal == hat->rate || !aes42hat_set_host(hat, nominal)) {
+			hat->ext_rate = nominal;
+			dev_info(dev, "%s: %lld Hz received, nominal %u Hz, MCLK from the host\n",
+				 aes42hat_source_texts[src], fs, nominal);
+			return ctl_select_rclk(hat, -1, false);	/* RCLK was for the measurement */
+		}
+		hat->host_unfit = true;
+	}
+	if (host) {		/* it can't follow: go on with the CS2000 */
+		ret = aes42hat_set_reference(hat, hat->rate);
+		if (ret)
+			return ret;
+	}
 	mclk = nominal * rate_mult(nominal);
 	/* MCLK / RCLK: mult * RXCKOD / rx_mult for AES, mult for the word clock */
 	num = channel >= 0 ? (u64)rate_mult(nominal) * AES42HAT_RXCKOD : rate_mult(nominal);
@@ -902,17 +975,49 @@ static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src
 	return 0;
 }
 
-/* MCLK from the reference, all else as it is; called with hat->lock held */
+/*
+ * MCLK from the reference, all else as it is; called with hat->lock held. MCLK
+ * from the host goes on as it is: the servo stops steering in holdover.
+ */
 static void aes42hat_hold(struct aes42hat *hat)
 {
-	int ret = cs2000_setup(hat, hat->mclk, 0, 1, 0, CS2000_TIMEOUT_REF);
+	int ret = 0;
 
+	if (!hat->mclk_on)
+		ret = cs2000_setup(hat, hat->mclk, 0, 1, 0, CS2000_TIMEOUT_REF);
 	if (!ret)
 		ret = ctl_select_rclk(hat, -1, false);
 	if (ret)
 		dev_warn_ratelimited(&hat->ctl->dev, "holdover: clock setup failed: %d\n", ret);
 	hat->holdover = true;
 	hat->hold_good = 0;
+	hat->other_rate = 0;
+}
+
+/*
+ * Without streams, change between the host and the CS2000 when the servo has
+ * started or stopped (hat->lock held). Returns true if it did.
+ */
+static bool aes42hat_change_follower(struct aes42hat *hat)
+{
+	bool follows = aes42hat_host_follows(hat);
+	int ret;
+
+	if (hat->streams || follows == hat->mclk_on || (hat->holdover && follows))
+		return false;
+	dev_info(&hat->ctl->dev, "%s: servo %s\n", aes42hat_source_texts[hat->source],
+		 follows ? "is running, MCLK from the host" : "stopped, MCLK from the clock synthesizer");
+	ret = aes42hat_lock_external(hat, hat->source, false);
+	if (ret && follows) {
+		hat->host_unfit = true;
+		ret = aes42hat_lock_external(hat, hat->source, false);
+	}
+	hat->holdover = false;
+	hat->hold_unfit = false;
+	hat->lock_time = jiffies;
+	if (ret)
+		aes42hat_hold(hat);
+	return true;
 }
 
 /*
@@ -923,11 +1028,13 @@ static void aes42hat_watch_source(struct aes42hat *hat, bool window)
 {
 	struct device *dev = &hat->ctl->dev;
 	const struct aes42hat_rx *r;
-	bool lost, unfit = false;
+	bool lost, unfit = false, changed = false;
 	int ch, ret;
 	u8 st;
 
 	if (hat->source < SRC_AES_A || hat->source > SRC_AES_D)
+		return;
+	if (aes42hat_change_follower(hat))
 		return;
 	ch = hat->source - SRC_AES_A;
 	r = &hat->rx[ch];
@@ -935,9 +1042,20 @@ static void aes42hat_watch_source(struct aes42hat *hat, bool window)
 		/* UNLOCK stays in the image until the next block arrives */
 		lost = hat->has_rxerr && !src_reg_read(hat, ch, SRC_RXSTAT2, &st, 1) &&
 		       (st & RXSTAT2_UNLOCK);
-		if (!lost && !(window && !r->prev_valid && !r->faulty)) {
+		/*
+		 * The host doesn't follow by itself when the source changes its rate.
+		 * The receiver keeps its lock at a change by a factor of 2.
+		 */
+		if (hat->mclk_on && window) {
+			if (r->prev_valid && aes42hat_rx_same_rate(hat, ch, r->prev_dev) == 0)
+				hat->other_rate++;
+			else
+				hat->other_rate = 0;
+			changed = hat->other_rate >= AES42HAT_RATE_WINDOWS;
+		}
+		if (!lost && !changed && !(window && !r->prev_valid && !r->faulty)) {
 			/* a receiver can follow jitter that is too much for the CS2000 */
-			unfit = cs2000_locked(hat) == 0;
+			unfit = !hat->mclk_on && cs2000_locked(hat) == 0;
 			if (!unfit)
 				return;
 		}
@@ -947,16 +1065,20 @@ static void aes42hat_watch_source(struct aes42hat *hat, bool window)
 			hat->hold_windows = AES42HAT_HOLD_WINDOWS;
 		aes42hat_hold(hat);
 		hat->hold_unfit = unfit;
-		dev_info(dev, "%s: %s, clock from the reference meanwhile\n",
+		dev_info(dev, "%s: %s, %s meanwhile\n",
 			 aes42hat_source_texts[hat->source],
-			 unfit ? "clock synthesizer lost lock" : "signal lost");
+			 unfit ? "clock synthesizer lost lock" :
+			 changed ? "other sampling rate" : "signal lost",
+			 hat->mclk_on ? "holding the frequency" : "clock from the reference");
 		return;
 	}
 	if (!window)
 		return;
 	hat->hold_good = r->prev_valid ? hat->hold_good + 1 : 0;
-	if (!r->prev_valid && !r->faulty)	/* gone: may be another one when it is back */
+	if (!r->prev_valid && !r->faulty) {	/* gone: may be another one when it is back */
 		hat->hold_unfit = false;
+		hat->host_unfit = false;
+	}
 	if (hat->hold_good < hat->hold_windows)
 		return;
 	if (hat->hold_unfit && hat->streams)	/* each attempt disturbs them */
@@ -969,7 +1091,7 @@ static void aes42hat_watch_source(struct aes42hat *hat, bool window)
 	}
 	dev_info_ratelimited(dev, "%s: locking to it again failed: %d\n",
 			     aes42hat_source_texts[hat->source], ret);
-	if (!hat->streams)	/* the rate may have been changed */
+	if (!hat->streams && !hat->mclk_on)	/* the rate may have been changed */
 		aes42hat_set_reference(hat, hat->rate);
 	aes42hat_hold(hat);
 	hat->hold_windows = min(2 * hat->hold_windows, AES42HAT_HOLD_MAX);
@@ -1046,6 +1168,8 @@ static int aes42hat_set_source(struct aes42hat *hat, enum aes42hat_source src)
 		ret = -EBUSY;
 		goto out;
 	}
+	hat->host_unfit = false;
+	WRITE_ONCE(hat->servo_locked, false);
 	if (src != SRC_PTP)
 		aes42hat_gpclk_off(hat);
 	if (src == SRC_INTERNAL) {
@@ -1182,8 +1306,14 @@ static int aes42hat_rate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
 static int aes42hat_locked_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
 	struct aes42hat *hat = kctl_hat(kcontrol);
-	int ret = READ_ONCE(hat->mclk_on) ? 1 : cs2000_locked(hat);
+	int ret;
 
+	if (!READ_ONCE(hat->mclk_on))
+		ret = cs2000_locked(hat);
+	else if (source_sets_rate(READ_ONCE(hat->source)))
+		ret = 1;
+	else
+		ret = READ_ONCE(hat->servo_locked) && aes42hat_servo_alive(hat, AES42HAT_SERVO_FRESH);
 	if (ret < 0)
 		return ret;
 	/* in holdover, it is locked to the reference, not to the source */
@@ -1947,6 +2077,7 @@ static int aes42hat_rx_eval(struct aes42hat *hat, int ch)
 		r->good++;
 	r->prev_phase = (s32)phase;
 	r->prev_valid = valid;
+	r->prev_dev = (s16)get_unaligned_le16(&buf[4]);
 	r->freq_lock = r->good >= AES42HAT_FLOCK_WINDOWS;
 	if (r->freq_lock != lock)
 		notify |= 1;
@@ -2007,11 +2138,17 @@ static int aes42hat_rx_errors(struct aes42hat *hat, int ch)
 	return (any ? 4 : 0) | notify;
 }
 
+/* MCLK from the host for an AES source: the servo has to steer it */
+static bool aes42hat_steered(const struct aes42hat *hat)
+{
+	return hat->mclk_on && !source_sets_rate(hat->source);
+}
+
 static void aes42hat_rx_work(struct work_struct *work)
 {
 	struct aes42hat *hat = container_of(to_delayed_work(work), struct aes42hat, rx_work);
 	int notify[AES42HAT_CHANNELS] = { 0 }, ch;
-	bool window = false;
+	bool window = false, steered;
 	u8 count;
 
 	mutex_lock(&hat->lock);
@@ -2021,11 +2158,15 @@ static void aes42hat_rx_work(struct work_struct *work)
 		hat->meas_count = count;
 		hat->meas_seen = true;
 		window = true;
+		hat->windows++;
 		for (ch = 0; ch < AES42HAT_CHANNELS; ch++)
 			notify[ch] = aes42hat_rx_eval(hat, ch) | aes42hat_rx_errors(hat, ch);
 	}
 	aes42hat_watch_source(hat, window);
+	steered = aes42hat_steered(hat);
 	mutex_unlock(&hat->lock);
+	if (window && steered)
+		sysfs_notify(&hat->ctl->dev.kobj, NULL, "servo");
 
 	for (ch = 0; ch < AES42HAT_CHANNELS; ch++) {
 		if (notify[ch] & 1)
@@ -2728,6 +2869,56 @@ static const struct snd_soc_component_driver aes42hat_component = {
 	.endianness = 1,
 };
 
+/* --- interface to the servo for AES sources ------------------------------ */
+
+static const char * const aes42hat_servo_texts[] = { "off", "unlocked", "locked" };
+
+static ssize_t servo_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct aes42hat *hat = dev_get_drvdata(dev);
+	const struct aes42hat_rx *r;
+	int ch, n;
+
+	mutex_lock(&hat->lock);		/* not in the middle of a clock change */
+	if (!aes42hat_steered(hat)) {
+		n = sysfs_emit(buf, "off\n");
+		goto out;
+	}
+	ch = hat->source - SRC_AES_A;
+	r = &hat->rx[ch];
+	n = sysfs_emit(buf, "%s %c %u %u ", hat->holdover ? "hold" : "run", 'A' + ch,
+		       hat->rate, hat->windows);
+	if (r->prev_valid && r->prev_dev != S16_MIN)
+		n += sysfs_emit_at(buf, n, "%d %d\n", r->prev_phase, r->prev_dev);
+	else
+		n += sysfs_emit_at(buf, n, "- -\n");
+out:
+	mutex_unlock(&hat->lock);
+	return n;
+}
+
+/* Without the lock: a clock change can take longer than the servo should wait */
+static ssize_t servo_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct aes42hat *hat = dev_get_drvdata(dev);
+	int i = sysfs_match_string(aes42hat_servo_texts, buf);
+
+	if (i < 0)
+		return i;
+	WRITE_ONCE(hat->servo_locked, i == 2);
+	WRITE_ONCE(hat->servo_time, jiffies);
+	WRITE_ONCE(hat->servo_seen, i != 0);
+	return count;
+}
+static DEVICE_ATTR_RW(servo);
+
+static struct attribute *aes42hat_attrs[] = {
+	&dev_attr_servo.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(aes42hat);
+
 /* --- probe --------------------------------------------------------------- */
 
 static void aes42hat_gpclk_off_action(void *data)
@@ -2884,6 +3075,7 @@ static struct i2c_driver aes42hat_driver = {
 	.driver = {
 		.name = "aes42hat",
 		.of_match_table = aes42hat_of_match,
+		.dev_groups = aes42hat_groups,
 	},
 	.probe = aes42hat_probe,
 	.id_table = aes42hat_id,

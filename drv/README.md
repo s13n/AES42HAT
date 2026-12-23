@@ -4,12 +4,12 @@ ASoC codec driver for the AES42HAT octal/microphone variants on the Raspberry
 Pi 5 / CM5: one ALSA card `AES42HAT` with a single PCM device
 `hw:AES42HAT,0` (2..8 channels in and out, S16/S24/S32), clocking set up
 through mixer controls, plus the user space servo `aes42hat-ptpd` for
-locking the card to PTP.
+locking the card to PTP or to an AES input.
 
 | File | Content |
 |------|---------|
 | `snd-soc-aes42hat.c` | the driver (I2C client of the control processor at 0x74, CS2000 at 0x4f) |
-| `aes42hat-ptpd`, `aes42hat-ptpd.service` | PTP servo daemon and its systemd unit |
+| `aes42hat-ptpd`, `aes42hat-ptpd.service` | servo daemon for PTP and AES sources, and its systemd unit |
 | `ptppp-start`, `ptppp.service` | start script and systemd unit for the PTP++ daemon, incl. the MAC timestamping setting |
 | `../dts/AES42HAT.dtso` | device tree overlay: I2S1 as clock consumer, the driver, simple-audio-card |
 
@@ -61,7 +61,7 @@ double, quad speed); capture and playback always run at the same rate.
 | `External Rate` | nominal rate of an AES or word clock source (`none` for Internal and PTP); streams open only at this rate (read only) |
 | `Sample Rate` | nominal rate in effect (read only) |
 | `Master Clock` | what drives MCLK: `Host` (the Pi's audio PLL) or `CS2000`, see "Master clock" (read only) |
-| `Clock Locked` | the CS2000 is locked to the clock source; off in holdover, always on with `Master Clock` = `Host` (read only) |
+| `Clock Locked` | the CS2000, or with `Master Clock` = `Host` the servo, is locked to the clock source; off in holdover, always on with `Host` and `Internal` or `PTP` (read only) |
 | `AES x Phantom Power Switch` | AES42 phantom power of channel x; off after boot, see `AES x Phantom Restore Switch` |
 | `AES x Phantom Restore Switch` | `alsactl` may restore phantom power of channel x at boot (default off), see "Phantom power at boot" |
 | `AES x Remote Mode` | `Mode 2` / `Mode 3` remote control |
@@ -288,8 +288,10 @@ recording with every `Capture Path`, but not with the internal loopback, and the
 - **Internal**: the Pi's audio PLL makes MCLK, or else the CS2000 from its
   10 MHz reference (the crystal, or the 10 MHz input); the application chooses the
   rate. To use the 10 MHz input, set `host_mclk=0`, see "Master clock".
-- **AES A..D**: the recovered clock of that receiver (RXCKO / 8) drives RCLK,
-  and the CS2000 locks MCLK to it (hybrid mode). The rate is the nominal rate
+- **AES A..D**: `aes42hat-ptpd` steers the Pi's audio PLL by the phase of that
+  input, see "Locking to an AES input". Without the daemon, or on other Pi models, the
+  recovered clock of that receiver (RXCKO / 8) drives RCLK, and the CS2000 locks MCLK
+  to it (hybrid mode). The rate is the nominal rate
   nearest to the received one (within 4 %). Without a signal: see "Holdover".
 - **Word Clock**: the word clock input J94 drives RCLK, otherwise as AES.
 - **PTP**: the Pi's audio PLL makes MCLK, or else GPCLK2 of the Pi drives RCLK at
@@ -299,16 +301,20 @@ recording with every `Capture Path`, but not with the internal loopback, and the
 
 ### Master clock
 
-With `Internal` and `PTP`, a Pi 5 or CM5 makes MCLK itself: audio PLL → `clk_i2s` →
+Except with `Word Clock`, a Pi 5 or CM5 makes MCLK itself: audio PLL → `clk_i2s` →
 GPCLK0 (GPIO4), with integer dividers only. CLK_OUT of the CS2000 is off then; its
 AUX_OUT (ACLK) stays on. This has less jitter than the CS2000, see "Master
 clock from the Pi" in [hw/TODO.md](../hw/TODO.md). The PLL can't lock to RCLK, so
-with `AES A`..`AES D` and `Word Clock`, MCLK comes from the CS2000.
+with `Word Clock`, MCLK comes from the CS2000, and with `AES A`..`AES D`, it takes the
+servo.
 
 The driver falls back to the CS2000, with a message in the kernel log if the clocks
 exist but can't be used,
 
-- if the overlay doesn't provide the clocks (an older overlay, other Pi models);
+- if the overlay doesn't provide the clocks (an older overlay, other Pi models; the
+  overlay in `dts/` itself is for the Pi 5 and CM5 only and doesn't load on others);
+- with an AES source, if `aes42hat-ptpd` isn't running, or the source is more than 250 ppm
+  off its nominal rate;
 - if `clk_i2s` is in use, i.e. another I2S interface of the Pi is clock provider.
   The other way round, while the card uses the PLL, others can't change its rate;
 - with the module parameter `host_mclk=0`. It can also be changed at run time in
@@ -327,7 +333,8 @@ the driver doesn't switch it on, which takes a power cycle or
 ### Holdover
 
 If the signal of the AES input that is the clock source fails, the driver runs MCLK from
-the internal reference at the same nominal rate, also while streams are running, and locks
+the internal reference at the same nominal rate (with `Master Clock` = `Host`: the PLL stays at
+its last frequency while locked), also while streams are running, and locks
 to the input again when its signal has been back for 4 measurement windows (about 1 s).
 If that fails or the signal is lost again within 10 s, it waits twice as long, up to 64
 windows. `Clock Source` stays as it is and `Clock Locked` is off meanwhile. If the
@@ -344,6 +351,31 @@ Without this, the clock would follow RXCKO, which runs free at a wrong frequency
 signal is missing. As MCLK is the reference of the receivers, that can keep them from
 locking again: seen on 2026-12-23 with a frame rate of 23.9 kHz instead of 48 kHz, until another
 clock source was selected.
+
+### Locking to an AES input
+
+With `Clock Source` = `AES A`..`AES D` on a Pi 5 or CM5, `aes42hat-ptpd` steers the audio PLL
+so that the phase of the input against the transmitted signal, which the controller
+measures, stays at a whole number of frames. The phase then doesn't drift as it can
+with the CS2000 (see "Open points"), so frequency lock lasts, and MCLK has less jitter; for the
+measurements see "Following an AES input" in [hw/TODO.md](../hw/TODO.md). Install the daemon as
+described under "Locking to PTP", step 3; neither a PTP daemon nor a network is needed.
+
+- The daemon locks within 2..8 s, depending on the rate. Until then, `Clock Locked` is off.
+- The driver only uses the PLL for an AES source while the daemon reports to it. It
+  changes between PLL and CS2000 when no stream is open, since that interrupts MCLK briefly: 10 s
+  after the daemon has gone, at once if it was stopped properly, and as soon as it is
+  back. While a stream is open, the PLL keeps its last frequency, and `Clock
+  Locked` is off.
+- If the source changes its rate, the card follows when no stream is open, as with the CS2000.
+- Don't use a microphone as the clock source while its `AES x Mic Sync Switch` is on: each
+  would follow the other.
+- Log: `journalctl -u aes42hat-ptpd`, with the phase error every 60 s. Time constant:
+  `--aes-tau`, default 5 s; 2 s is unstable at 48 kHz.
+
+The interface between the two is the attribute `servo` of the I2C device
+(`/sys/bus/i2c/drivers/aes42hat/1-0074/servo`), described at the top of the driver's
+source.
 
 ## Locking to PTP
 
@@ -397,7 +429,7 @@ belongs in the plugin.
 
 ## Open points
 
-- TODO: with an AES input as clock source, MCLK can drift by about 0.3 ppm, so that
+- TODO: with an AES input as clock source and `Master Clock` = `CS2000`, MCLK can drift by about 0.3 ppm, so that
   frequency lock comes and goes and `Transparent` slips a sample in about 70 s. To be
   revisited with a CS2500, see "Phase drift in hybrid mode" in [hw/TODO.md](../hw/TODO.md).
 - With `Master Clock` = `CS2000`, the PTP servo locks the frequency at 96 kHz but the
@@ -411,6 +443,11 @@ belongs in the plugin.
   use); the change to `AES A` with a CMD 42 at 48 and 192 kHz and back, and holdover;
   unbinding and reloading; PTP at 48 and 96 kHz; a CMD 42 in mode 2 at 48 kHz (no drift
   in 20 s, SRC bypassed). Not tested: the word clock input with a signal, long runs.
+- Locking to an AES input with `Master Clock` = `Host`, tested on 2026-12-23 with a CMD 42 on `AES A`:
+  44.1 .. 192 kHz and changes between them; loss of the signal while recording; the daemon
+  stopped, killed and started again, with and without a stream; `host_mclk=0`. Only simulated:
+  offsets up to ±250 ppm and noisy sources. Not tested: other sources, the
+  inputs B..D, 32 kHz, long runs, a Pi 4 or older.
 - The clock framework sets GPCLK2 to 47 998 Hz for 48 kHz (apparently without
   the divider's fraction; 96 kHz comes out exact); without `aes42hat-ptpd` the PTP source is then 42 ppm off.
 - The Word Clock source has not been tested with the driver yet.

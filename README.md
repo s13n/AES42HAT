@@ -400,7 +400,7 @@ suitability is somewhat unclear at this point, but it certainly looks promising.
 ## Software
 
 - `fw/`: firmware of the control processor (LPC865), see `fw/Readme.md`.
-- `drv/` and `dts/`: Linux driver, device tree overlay and the PTP servo
-  daemon for the Raspberry Pi 5 / CM5, see `drv/README.md`.
+- `drv/` and `dts/`: Linux driver, device tree overlay and the servo
+  daemon (PTP and AES clock sources) for the Raspberry Pi 5 / CM5, see `drv/README.md`.
 - `test/`: command line test tools, see `test/README.md`.
 - `web/`: web interface for the card's ALSA controls, see `web/README.md`.
