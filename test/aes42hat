@@ -74,6 +74,7 @@ CH_MUTE = 0x21          # bit 0 input (port A output), bit 1 output (transmitter
 MUTES = {"in": 0x01, "out": 0x02}
 
 CH_SRC = 0x22           # SRC processing: ctrl (as register 0x2E), word length and soft mute (bit 7), attenuation L, R (firmware 13)
+CH_AUTOMUTE = 0x2B     # reasons to mute the received signal, 0x2C those in effect (firmware 16)
 CH_RXERR = 0x26         # receive error counts, modulo 256: parity, coding, unlock, invalid, slip (firmware 14)
 RXERRORS = ["parity", "coding", "unlock", "invalid", "slip"]
 SRC_DEEMPH = {"off": 0x00, "auto": 0x20, "48": 0x08, "44.1": 0x10, "32": 0x18}
@@ -419,6 +420,36 @@ def cmd_mute(hat, args):
         return
     for c, d in res.items():
         print(f"{c}: " + " ".join(f"{k}={'on' if v else 'off'}" for k, v in d.items()))
+
+
+AUTOMUTES = {"nolock": 1, "nonaudio": 2, "invalid": 4}
+
+
+def cmd_automute(hat, args):
+    sets = []
+    for item in args.items:
+        k, _, v = item.partition("=")
+        if k not in AUTOMUTES or not v:
+            raise Error(f"expected nolock, nonaudio or invalid = on|off, not {item!r}")
+        sets.append((AUTOMUTES[k], parse_bool(v)))
+    res = {}
+    for ch in parse_channels(args.channel):
+        if sets:
+            m = hat.board_read(chreg(ch, CH_AUTOMUTE))[0]
+            for bit, on in sets:
+                m = m | bit if on else m & ~bit
+            hat.board_write(chreg(ch, CH_AUTOMUTE), m)
+        m, now = hat.board_read(chreg(ch, CH_AUTOMUTE), 2)
+        res[CHANNELS[ch]] = {k: bool(m & bit) for k, bit in AUTOMUTES.items()} | {
+            "muted": [k for k, bit in (AUTOMUTES | {"waiting": 8}).items() if now & bit]}
+    if sets and not args.verbose:
+        return
+    if args.json:
+        print(json.dumps(res))
+        return
+    for c, d in res.items():
+        print(f"{c}: " + " ".join(f"{k}={'on' if d[k] else 'off'}" for k in AUTOMUTES)
+              + f"  muted: {', '.join(d['muted']) or 'no'}")
 
 
 def cmd_errors(hat, args):
@@ -1401,6 +1432,15 @@ def main(argv=None):
     s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
     s.add_argument("items", nargs="*", metavar="NAME=on|off", help="in, out")
     s.set_defaults(func=cmd_mute)
+
+    s = sub.add_parser("automute", help="show or set the automatic mute of the received signal (firmware 16)",
+                       usage="%(prog)s [CH] [nolock=on|off] [nonaudio=on|off] [invalid=on|off]",
+                       description="Reasons to mute: loss of lock, data instead of audio, samples marked as "
+                       "invalid; then those in effect (waiting: no channel status yet). The kernel driver, "
+                       "while loaded, sets them back to its own setting (AES x Auto-Mute ... Switch).")
+    s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
+    s.add_argument("items", nargs="*", metavar="NAME=on|off", help="nolock, nonaudio, invalid")
+    s.set_defaults(func=cmd_automute)
 
     s = sub.add_parser("errors", help="show the receive error counts (firmware 14)",
                        description="Status readings with the error, modulo 256: parity, coding (bipolar "

@@ -120,7 +120,8 @@ void Channel::applyMode() {
     // configured in the init data (SRC)
     uint8_t aouts = mode_.intloop ? 0x00 : bypass_ ? 0x20 : init(0x03) & 0x30;
     // and its mute (AMUTE, bit 6)
-    set(0x03, (reg(0x03) & ~0x70) | aouts | (muteIn_ ? 0x40 : 0x00));
+    autoOn_ = softAutoMute();
+    set(0x03, (reg(0x03) & ~0x70) | aouts | (muteIn_ || (autoOn_ && !mode_.intloop) ? 0x40 : 0x00));
 
     // DIT input source (TXIS, 0x07 bits 4:3): Port A, Port B, DIR, SRC
     uint8_t txis = 0;
@@ -136,7 +137,8 @@ void Channel::applyMode() {
     // 0x08 bits 7:6): for input loopback, the line receiver selected by the
     // input multiplexer (RXMUX, 0x0D bits 1:0) goes straight to the line driver
     // The transmitter's mute (TXMUTE, bit 1) zeroes the audio data
-    uint8_t txc2 = (reg(0x08) & ~0xD2) | (muteOut_ ? 0x02 : 0x00);
+    bool const sendsRx = mode_.tx == TxSource::src || mode_.tx == TxSource::dir;
+    uint8_t txc2 = (reg(0x08) & ~0xD2) | (muteOut_ || (autoOn_ && sendsRx) ? 0x02 : 0x00);
     if (mode_.tx == TxSource::input)
         txc2 |= 0x10 | (reg(0x0D) & 0x03) << 6;
     else
@@ -158,7 +160,8 @@ void Channel::applyMode() {
     // While it drives RCLK, PLL2 free runs on loss of lock (LOL, bit 4):
     // the DIR takes MCLK as reference, which wavers while the clock
     // synthesizer locks to RCLK; a stopping RXCKO would deadlock that.
-    set(0x0E, (reg(0x0E) & ~0x17) | (rclk_.div & 0x03) << 1 | (rclk_.on ? 0x11 : 0x00));
+    // Mute on loss of lock (RXAMLL, bit 3).
+    set(0x0E, (reg(0x0E) & ~0x1F) | (autoMute_ & NOLOCK ? 0x08 : 0x00) | (rclk_.div & 0x03) << 1 | (rclk_.on ? 0x11 : 0x00));
 
     // Clock dividers for the transmit rate: Port A master mode (ADIV, 0x04
     // bits 1:0; only channel A's Port A is master, the others ignore it) and
@@ -217,6 +220,56 @@ void Channel::setMute(bool in, bool out) {
         return;             // under host control, the registers are the host's business
     applyMode();
     requestRegs();
+}
+
+void Channel::setAutoMute(uint8_t mask) {
+    if (mask == autoMute_)
+        return;
+    autoMute_ = mask;
+    if (!(mask & NOTVALID))
+        invalid_ = false;
+    else if (validHold_)
+        validHold_ = 1;         // look again at once
+    if (mode_.host)
+        return;             // under host control, the registers are the host's business
+    applyMode();
+    requestRegs();
+}
+
+uint8_t Channel::autoMuted() const {
+    if (mode_.host)
+        return 0;
+    uint8_t res = 0;
+    if (!receiving_)
+        res |= NOLOCK;
+    if (nonAudio_)
+        res |= NONAUDIO;
+    // The chip unmutes when it has locked, before the first channel status:
+    // wait from the loss of lock on. Without its mute, the audio is wanted.
+    else if (audioCount_ < audioBlocks && (autoMute_ & NONAUDIO) && (receiving_ || (autoMute_ & NOLOCK)))
+        return (res & autoMute_) | (invalid_ ? NOTVALID : 0) | WAITING;
+    if (invalid_)
+        res |= NOTVALID;
+    return res & autoMute_;
+}
+
+void Channel::updateAutoMute() {
+    if (mode_.host || softAutoMute() == autoOn_)
+        return;
+    applyMode();
+    requestRegs();
+}
+
+void Channel::rxAudio(SrcBus::RxBlock const &blk) {
+    // Channel status byte 0 of both subchannels, bit 1: not linear PCM, in
+    // professional and consumer format; the SRC4392 holds the bytes
+    // bit-reversed. Register 0x12: IEC 61937 or DTS stream detected.
+    if (((blk.cs[0] | blk.cs[1]) & 0x40) || (blk.status[0] & 0x03)) {
+        nonAudio_ = true;
+        audioCount_ = 0;
+    } else if (audioCount_ < audioBlocks && (audioCount_ = audioCount_ + 1) == audioBlocks) {
+        nonAudio_ = false;
+    }
 }
 
 void Channel::setSrc(Src const &src) {
@@ -302,8 +355,11 @@ bool Channel::rxStatus(uint8_t st2, uint8_t st3) {
     count(st2 & UNLK, UNLOCK);
     count(st2 & VBIT, INVALID);
     count(slip, SLIP);
-    if (st2 & UNLK)
+    if (st2 & UNLK) {
         receiving_ = false;
+        nonAudio_ = false;      // may be another signal when it is back
+        audioCount_ = 0;
+    }
 
     bool const other = slip || (st2 & (UNLK | BPERR | VBIT | PAR));
     // The capture is only that of the block start if nothing else pulled INT
@@ -316,7 +372,10 @@ bool Channel::rxStatus(uint8_t st2, uint8_t st3) {
     if ((st2 & VBIT) && !mode_.host) {
         // Not an error of the reception: a source may mark all its samples.
         // Keep it from the interrupt for a while, so the blocks get through
-        validHold_ = validTicks;
+        // and not for long if the signal is muted meanwhile.
+        invalid_ = autoMute_ & NOTVALID;
+        validHold_ = invalid_ ? atRate(muteHold) : validTicks;
+        recheck_ = 0;
         src_.regs()[0x16 - 1] = std::byte(rxMask());
         requestRegs();
     }
@@ -333,6 +392,11 @@ void Channel::tick() {
     if (validHold_ && (validHold_ = validHold_ - 1, !validHold_) && !mode_.host) {
         src_.regs()[0x16 - 1] = std::byte(rxMask());
         requestRegs();
+        if (invalid_)
+            recheck_ = atRate(muteRecheck);
+    } else if (recheck_ && (recheck_ = recheck_ - 1, !recheck_)) {
+        invalid_ = false;
+        updateAutoMute();
     }
     if (pause_ && (pause_ = pause_ - 1, !pause_)) {
         resumed_ = true;
@@ -341,7 +405,10 @@ void Channel::tick() {
 }
 
 void Channel::rxDone(SrcBus::RxBlock const &blk) {
-    bool const good = rxStatus(blk.status[1], blk.status[2]);
+    bool const good = rxStatus(blk.status[2], blk.status[3]);
+    if (good)
+        rxAudio(blk);
+    updateAutoMute();
     if (!suspended_ && good) {
         auto cs = src_.updateCS(std::as_bytes(std::span(blk.cs))) & csEnable_;
         auto u = src_.updateU(std::as_bytes(std::span(blk.u))) & uEnable_;
@@ -353,8 +420,8 @@ void Channel::rxDone(SrcBus::RxBlock const &blk) {
     }
     if (!suspended_) {
         auto regs = src_.regs();
-        for (unsigned i = 0; i < 3; ++i)
-            regs[0x13 - 1 + i] = std::byte(blk.status[i]);  // receiver status 0x13..0x15
+        for (unsigned i = 0; i < 4; ++i)
+            regs[0x12 - 1 + i] = std::byte(blk.status[i]);  // receiver status 0x12..0x15
         for (unsigned i = 0; i < 2; ++i)
             regs[0x32 - 1 + i] = std::byte(blk.ratio[i]);   // SRC ratio 0x32..0x33
     }
@@ -423,6 +490,12 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , paused_{false}
     , receiving_{false}
     , validHold_{0}
+    , autoMute_{0}
+    , autoOn_{false}
+    , nonAudio_{false}
+    , invalid_{false}
+    , audioCount_{0}
+    , recheck_{0}
     , errors_{}
     , changes_{0}
     , in_{in}

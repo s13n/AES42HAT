@@ -69,6 +69,15 @@
       <dt title="SRC: always through the sample rate converter. Auto: directly from the receiver while the input has frequency lock, which keeps the samples unchanged, else through the converter. Transparent: always directly from the receiver; if the input isn’t in step with the card’s clock, samples are repeated or lost.">Capture path</dt><dd><select data-ctl="AES $ Capture Path"></select></dd>
     </dl>
 
+    <details class="fold">
+      <summary title="Mutes the received signal while it isn’t usable audio: the recording with every capture path, and the output where it sends the converter’s or the receiver’s output. “Signal” above then shows “muted”."><h3>Mute automatically</h3></summary>
+      <dl>
+        <dt title="Mute while the receiver isn’t locked to a signal, e.g. when the cable is unplugged.">Without lock</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Auto-Mute No Lock Switch"><span></span></label></dd>
+        <dt title="Mute if the signal carries data instead of audio, e.g. Dolby E, which would be loud noise. This is known from the input’s channel status, or if the receiver recognizes an IEC 61937 or DTS stream. Up to two blocks (8 ms at 48 kHz) can get through when audio changes to data. To record the data itself, switch this off and use the capture path Transparent.">Non-audio</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Auto-Mute Non-Audio Switch"><span></span></label></dd>
+        <dt title="Mute if the source marks its samples as invalid, until about 0.1 s after the last one. Some sources use this mark to prevent noise, others set it although their audio is fine: these would be silent.">Invalid samples</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Auto-Mute Invalid Switch"><span></span></label></dd>
+      </dl>
+    </details>
+
     <details class="fold srcfold">
       <summary title="Volume, de-emphasis and other functions of the sample rate converter. They need the capture path SRC: the others record the input unprocessed."><h3>Sample rate converter</h3> <span class="srcnote small"></span></summary>
       <dl>

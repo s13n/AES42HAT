@@ -172,6 +172,13 @@
 #define RXERR_CODING		1	/* then loss of lock, invalid samples, slips */
 #define RXERR_COUNT		5
 #define CTL_RXERR_VERSION	14
+#define CTL_CH_AUTOMUTE		0x2B	/* automatic mute of the received signal (firmware 16): */
+#define AUTOMUTE_NOLOCK		0x01	/* on loss of lock */
+#define AUTOMUTE_NONAUDIO	0x02	/* data stream instead of audio */
+#define AUTOMUTE_INVALID	0x04	/* samples marked as invalid */
+#define CTL_CH_AUTOMUTED	0x2C	/* read-only: reasons in effect, bit 3 no channel status yet */
+#define AUTOMUTE_REASONS	4
+#define CTL_AUTOMUTE_VERSION	16
 #define RXERR_FAULTY		4	/* readings per window that tell a faulty signal */
 #define MODE_EXTLOOP		0x06	/* source of the transmitted signal, 2 bits */
 #define MODE_EXTLOOP_SHIFT	1
@@ -264,7 +271,9 @@ struct aes42hat_rx {
 	unsigned int good;		/* successive windows meeting the criteria */
 	s32 prev_phase;			/* phase of the previous window, if valid */
 	bool prev_valid;
-	struct snd_kcontrol *kc_lock, *kc_bypass, *kc_err;	/* for change notifications */
+	struct snd_kcontrol *kc_lock, *kc_bypass, *kc_err, *kc_muted;	/* for change notifications */
+	u8 automute;			/* AUTOMUTE_x: reasons to mute automatically */
+	u8 muted;			/* those in effect, as last read */
 	u32 err[RXERR_COUNT];		/* receive errors since probe */
 	u8 err_prev[RXERR_COUNT];	/* the controller's counts, as last read */
 	bool err_seen;			/* err_prev is valid */
@@ -305,6 +314,7 @@ struct aes42hat {
 	bool has_mute;			/* firmware with the mute register */
 	bool has_src;			/* firmware with the SRC processing registers */
 	bool has_rxerr;			/* firmware with the receive error counts */
+	bool has_automute;		/* firmware with the automatic mute */
 	struct aes42hat_srcset srcset[AES42HAT_CHANNELS];
 	struct aes42hat_rx rx[AES42HAT_CHANNELS];
 	u8 meas_count;			/* measurement count last evaluated */
@@ -1715,13 +1725,14 @@ static int aes42hat_rx_eval(struct aes42hat *hat, int ch)
 /*
  * Add up the receive errors of a channel (hat->lock held); called for every
  * measurement window, before the controller's counts can wrap. Returns 4 if
- * there are new ones, to notify their control, else 0.
+ * there are new ones, to notify their control, plus 8 if the automatic mute
+ * has changed, which is read along with them.
  */
 static int aes42hat_rx_errors(struct aes42hat *hat, int ch)
 {
 	struct aes42hat_rx *r = &hat->rx[ch];
-	u8 cnt[RXERR_COUNT], n[RXERR_COUNT] = { 0 };
-	int i, any = 0;
+	u8 cnt[RXERR_COUNT + 2], n[RXERR_COUNT] = { 0 };	/* 0x26..0x2C */
+	int i, any = 0, notify = 0;
 
 	if (!hat->has_rxerr || ctl_ch_read(hat, ch, CTL_CH_RXERR, cnt, sizeof(cnt)))
 		return 0;
@@ -1730,10 +1741,19 @@ static int aes42hat_rx_errors(struct aes42hat *hat, int ch)
 		r->err[i] += n[i];
 		any |= n[i];
 	}
-	memcpy(r->err_prev, cnt, sizeof(cnt));
+	memcpy(r->err_prev, cnt, sizeof(r->err_prev));
 	r->err_seen = true;
 	WRITE_ONCE(r->faulty, n[RXERR_PARITY] + n[RXERR_CODING] >= RXERR_FAULTY);
-	return any ? 4 : 0;
+	if (hat->has_automute) {
+		/* also corrects the controller's state, e.g. after it was reset */
+		if (cnt[CTL_CH_AUTOMUTE - CTL_CH_RXERR] != r->automute)
+			i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(ch) + CTL_CH_AUTOMUTE, r->automute);
+		if (cnt[CTL_CH_AUTOMUTED - CTL_CH_RXERR] != r->muted) {
+			WRITE_ONCE(r->muted, cnt[CTL_CH_AUTOMUTED - CTL_CH_RXERR]);
+			notify = 8;
+		}
+	}
+	return (any ? 4 : 0) | notify;
 }
 
 static void aes42hat_rx_work(struct work_struct *work)
@@ -1763,6 +1783,8 @@ static void aes42hat_rx_work(struct work_struct *work)
 			snd_ctl_notify(hat->card, SNDRV_CTL_EVENT_MASK_VALUE, &hat->rx[ch].kc_bypass->id);
 		if (notify[ch] & 4)
 			snd_ctl_notify(hat->card, SNDRV_CTL_EVENT_MASK_VALUE, &hat->rx[ch].kc_err->id);
+		if (notify[ch] & 8)
+			snd_ctl_notify(hat->card, SNDRV_CTL_EVENT_MASK_VALUE, &hat->rx[ch].kc_muted->id);
 	}
 	schedule_delayed_work(&hat->rx_work, msecs_to_jiffies(AES42HAT_RX_POLL_MS));
 }
@@ -2134,11 +2156,83 @@ static const struct snd_kcontrol_new aes42hat_rxerr_controls[] = {
 	AES42HAT_RXERR_CONTROL(3, "D"),
 };
 
+/* "AES x Auto-Mute ... Switch": on = mute the received signal for that reason */
+static int aes42hat_automute_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	unsigned long pv = kcontrol->private_value;
+
+	uc->value.integer.value[0] = !!(kctl_hat(kcontrol)->rx[PV_CH(pv)].automute & PV_X(pv));
+	return 0;
+}
+
+static int aes42hat_automute_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	unsigned long pv = kcontrol->private_value;
+	struct aes42hat_rx *r = &hat->rx[PV_CH(pv)];
+	int ret = 0;
+	u8 val;
+
+	mutex_lock(&hat->lock);
+	val = uc->value.integer.value[0] ? r->automute | PV_X(pv) : r->automute & ~PV_X(pv);
+	if (val != r->automute) {
+		ret = i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(PV_CH(pv)) + CTL_CH_AUTOMUTE, val);
+		if (!ret) {
+			r->automute = val;
+			ret = 1;
+		}
+	}
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+/* "AES x Auto-Muted": no lock, non-audio, invalid samples, no channel status yet */
+static int aes42hat_automuted_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
+	uinfo->count = AUTOMUTE_REASONS;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = 1;
+	return 0;
+}
+
+static int aes42hat_automuted_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	u8 muted = READ_ONCE(kctl_hat(kcontrol)->rx[PV_CH(kcontrol->private_value)].muted);
+	int i;
+
+	for (i = 0; i < AUTOMUTE_REASONS; i++)
+		uc->value.integer.value[i] = muted >> i & 1;
+	return 0;
+}
+
+#define AES42HAT_AUTOMUTE_SWITCH(ch, letter, what, bit)					\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER,						\
+	  .name = "AES " letter " Auto-Mute " what " Switch",				\
+	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_automute_get,		\
+	  .put = aes42hat_automute_put, .private_value = CH_PV(ch, bit) }
+
+#define AES42HAT_AUTOMUTE_CONTROLS(ch, letter)						\
+	AES42HAT_AUTOMUTE_SWITCH(ch, letter, "No Lock", AUTOMUTE_NOLOCK),		\
+	AES42HAT_AUTOMUTE_SWITCH(ch, letter, "Non-Audio", AUTOMUTE_NONAUDIO),		\
+	AES42HAT_AUTOMUTE_SWITCH(ch, letter, "Invalid", AUTOMUTE_INVALID),		\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Auto-Muted",	\
+	  .access = SNDRV_CTL_ELEM_ACCESS_READ, .info = aes42hat_automuted_info,	\
+	  .get = aes42hat_automuted_get, .private_value = CH_PV(ch, 0) }
+
+/* four per channel, the state last */
+static const struct snd_kcontrol_new aes42hat_automute_controls[] = {
+	AES42HAT_AUTOMUTE_CONTROLS(0, "A"),
+	AES42HAT_AUTOMUTE_CONTROLS(1, "B"),
+	AES42HAT_AUTOMUTE_CONTROLS(2, "C"),
+	AES42HAT_AUTOMUTE_CONTROLS(3, "D"),
+};
+
 /* Component probe: add the IEC958 controls straight to the card (private
  * data = component, like the component controls), with firmware 12 the
  * mutes, with firmware 13 the SRC's processing, with firmware 14 the
- * receive errors, and with firmware 6 the
- * receive path controls, whose pointers the notifications need; then start
+ * receive errors, with firmware 16 the automatic mute, and with firmware 6
+ * the receive path controls, whose pointers the notifications need; then start
  * the SRC bypass policy. */
 static int aes42hat_component_probe(struct snd_soc_component *component)
 {
@@ -2190,6 +2284,14 @@ static int aes42hat_component_probe(struct snd_soc_component *component)
 			return ret;
 		hat->rx[i].kc_err = kc;
 	}
+	for (i = 0; hat->has_automute && i < ARRAY_SIZE(aes42hat_automute_controls); i++) {
+		kc = snd_ctl_new1(&aes42hat_automute_controls[i], component);
+		ret = snd_ctl_add(card, kc);
+		if (ret)
+			return ret;
+		if (i % 4 == 3)
+			hat->rx[i / 4].kc_muted = kc;
+	}
 	/* start from the SRC on all channels */
 	mutex_lock(&hat->lock);
 	for (i = 0; i < AES42HAT_CHANNELS; i++) {
@@ -2200,6 +2302,9 @@ static int aes42hat_component_probe(struct snd_soc_component *component)
 		hat->rx[i].prev_valid = false;
 		hat->rx[i].err_seen = false;
 		srcset_apply(hat, i);
+		if (hat->has_automute)
+			i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(i) + CTL_CH_AUTOMUTE,
+						  hat->rx[i].automute);
 	}
 	hat->meas_seen = false;
 	mutex_unlock(&hat->lock);
@@ -2431,6 +2536,7 @@ static int aes42hat_probe(struct i2c_client *client)
 	hat->has_mute = ret >= CTL_MUTE_VERSION;
 	hat->has_src = ret >= CTL_SRC_VERSION;
 	hat->has_rxerr = ret >= CTL_RXERR_VERSION;
+	hat->has_automute = ret >= CTL_AUTOMUTE_VERSION;
 	INIT_DELAYED_WORK(&hat->rx_work, aes42hat_rx_work);
 
 	hat->cs2000 = devm_i2c_new_dummy_device(dev, client->adapter, CS2000_ADDR);
@@ -2444,6 +2550,8 @@ static int aes42hat_probe(struct i2c_client *client)
 		hat->remote_done[i] = jiffies;
 	for (i = 0; i < AES42HAT_CHANNELS; i++)
 		memset(hat->srcset[i].vol, AES42HAT_VOL_MAX, sizeof(hat->srcset[i].vol));
+	for (i = 0; i < AES42HAT_CHANNELS; i++)	/* what can't be audio */
+		hat->rx[i].automute = AUTOMUTE_NOLOCK | AUTOMUTE_NONAUDIO;
 
 	/* Transmitted channel status: professional baseline, written with the
 	 * initial clock setup; zero again at unbind */

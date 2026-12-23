@@ -91,29 +91,30 @@ SrcBus::SrcBus(lpc8::SPI::Intgr const &in, lpc865::Dma &dma)
     uint32_t const rxdat = addr(&hw.RXDAT);
 
     for (unsigned c = 0; c < chips; ++c) {
-        // Receive block: status 0x13..0x15, ratio 0x32..0x33, page 1, read 0x00..0x6F, page 0.
+        // Receive block: status 0x12..0x15, ratio 0x32..0x33, page 1, read 0x00..0x6F, page 0.
         // The last frame (page 0 data byte) is received, to signal completion.
         // Every transaction: command byte, don't care byte, data bytes.
         auto &rw = rxWords_[c];
-        rw[0] = frame(c, 0x93, true);           // read from 0x13
+        rw[0] = frame(c, 0x92, true);           // read from 0x12
         rw[1] = frame(c, 0x00, true);           // don't care
         rw[2] = frame(c, 0x00, false);
         rw[3] = frame(c, 0x00, false);
-        rw[4] = frame(c, 0x00, false, true);
-        rw[5] = frame(c, 0xB2, true);           // read from 0x32 (both, in this order)
-        rw[6] = frame(c, 0x00, true);           // don't care
-        rw[7] = frame(c, 0x00, false);
-        rw[8] = frame(c, 0x00, false, true);
-        rw[9] = frame(c, 0x7F, true);           // write page register
-        rw[10] = frame(c, 0x00, true);          // don't care
-        rw[11] = frame(c, 0x01, true, true);    // page 1
-        rw[12] = frame(c, 0x80, true);          // read from 0x00
-        rw[13] = frame(c, 0x00, true);          // don't care
-        rw[14] = frame(c, 0x00, false);         // data frames 0x00..0x6E (repeated)
-        rw[15] = frame(c, 0x00, false, true);   // data frame 0x6F
-        rw[16] = frame(c, 0x7F, true);          // write page register
-        rw[17] = frame(c, 0x00, true);          // don't care
-        rw[18] = frame(c, 0x00, false, true);   // page 0, received
+        rw[4] = frame(c, 0x00, false);
+        rw[5] = frame(c, 0x00, false, true);
+        rw[6] = frame(c, 0xB2, true);           // read from 0x32 (both, in this order)
+        rw[7] = frame(c, 0x00, true);           // don't care
+        rw[8] = frame(c, 0x00, false);
+        rw[9] = frame(c, 0x00, false, true);
+        rw[10] = frame(c, 0x7F, true);          // write page register
+        rw[11] = frame(c, 0x00, true);          // don't care
+        rw[12] = frame(c, 0x01, true, true);    // page 1
+        rw[13] = frame(c, 0x80, true);          // read from 0x00
+        rw[14] = frame(c, 0x00, true);          // don't care
+        rw[15] = frame(c, 0x00, false);         // data frames 0x00..0x6E (repeated)
+        rw[16] = frame(c, 0x00, false, true);   // data frame 0x6F
+        rw[17] = frame(c, 0x7F, true);          // write page register
+        rw[18] = frame(c, 0x00, true);          // don't care
+        rw[19] = frame(c, 0x00, false, true);   // page 0, received
 
         // Register write: write 0x01..0x33.
         auto &gw = regWords_[c];
@@ -123,12 +124,12 @@ SrcBus::SrcBus(lpc8::SPI::Intgr const &in, lpc865::Dma &dma)
     }
 
     // Receive side of the receive sequence: status, ratio and cs are contiguous.
-    rxRxDesc_[0] = { xfer(53, w8, false, true, false), rxdat, addr(&rxBuf_.cs[47]), addr(&rxRxDesc_[1]) };
+    rxRxDesc_[0] = { xfer(54, w8, false, true, false), rxdat, addr(&rxBuf_.cs[47]), addr(&rxRxDesc_[1]) };
     rxRxDesc_[1] = { xfer(16, w8, false, false, false), rxdat, addr(&dummy_), addr(&rxRxDesc_[2]) };
     rxRxDesc_[2] = { xfer(48, w8, false, true, false), rxdat, addr(&rxBuf_.u[47]), addr(&rxRxDesc_[3]) };
     rxRxDesc_[3] = { xfer(1, w8, false, false, true, true), rxdat, addr(&dummy_), 0 };
     // Transmit side of the receive sequence; source addresses set per chip in startRx().
-    rxTxDesc_[0] = { xfer(14, w32, true, false, false), 0, txdatctl, addr(&rxTxDesc_[1]) };
+    rxTxDesc_[0] = { xfer(15, w32, true, false, false), 0, txdatctl, addr(&rxTxDesc_[1]) };
     rxTxDesc_[1] = { xfer(111, w32, false, false, false), 0, txdatctl, addr(&rxTxDesc_[2]) };
     rxTxDesc_[2] = { xfer(4, w32, true, false, true), 0, txdatctl, 0 };
 
@@ -234,9 +235,9 @@ void SrcBus::startRx(unsigned chip) {
     busyChip_ = chip;
     setTiming(divFast, holdDefault);
     auto &rw = rxWords_[chip];
-    rxTxDesc_[0].src = addr(&rw[13]);
-    rxTxDesc_[1].src = addr(&rw[14]);
-    rxTxDesc_[2].src = addr(&rw[18]);
+    rxTxDesc_[0].src = addr(&rw[14]);
+    rxTxDesc_[1].src = addr(&rw[15]);
+    rxTxDesc_[2].src = addr(&rw[19]);
     dma_.startChain(in_.rx_req, rxRxDesc_[0], true);
     dma_.startChain(in_.tx_req, rxTxDesc_[0], false);
 }

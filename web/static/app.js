@@ -69,12 +69,28 @@ function otherRate(ch) {
 // is wrong, the signal may be usable all the same.
 function signalState(ch) {
   const now = currentErrors(ch), dev = ctl(`AES ${LETTERS[ch]} Deviation`)?.value?.[0];
+  const muted = autoMuted(ch), note = Object.values(muted).some(Boolean) ? " (muted)" : "";
   if (!ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0]) return ["off", "no signal"];
-  if (receptionFaulty(ch) || now.includes("lock lost")) return ["bad", `no sync possible: ${now.join(", ")}`];
+  if (receptionFaulty(ch) || now.includes("lock lost")) return ["bad", `no sync possible: ${now.join(", ")}${note}`];
   const other = otherRate(ch), problems = [...now, ...(other ? [other] : [])];
+  if (muted.nonAudio || isNonAudio(ch)) problems.unshift("non-audio");
+  if (muted.invalid && !now.includes("invalid samples")) problems.push("invalid samples");
+  if (muted.waiting) problems.push("waiting for channel status");
   if (!problems.length && dev === -32768) problems.push("phase not measurable");
-  return problems.length ? ["warn", problems.join(", ")] : ["ok", "good"];
+  return problems.length ? ["warn", problems.join(", ") + note] : ["ok", "good"];
 }
+
+// Why the received signal is muted automatically at the moment. A recording of
+// the playback instead of the input isn't affected.
+function autoMuted(ch) {
+  const v = ctl(`AES ${LETTERS[ch]} Auto-Muted`)?.value ?? [];
+  if (ctl(`AES ${LETTERS[ch]} Internal Loopback Switch`)?.value?.[0]) return {};
+  return {noLock: !!v[0], nonAudio: !!v[1], invalid: !!v[2], waiting: !!v[3]};
+}
+
+// data instead of audio, by the received channel status
+const isNonAudio = ch => ["", "Right "].some(s =>
+  AES3.fromHex(ctl(`IEC958 ${s}Capture Default`, ch)?.value ?? "")[0] & 2);
 
 // the latest errors, once they are over
 function pastErrors(ch) {
@@ -272,8 +288,8 @@ function render(numid, force = false) {
   // dependants
   if (/^AES . Phantom Power Switch$/.test(c.name)) render(ctl(c.name.replace("Power Switch", "Voltage"))?.numid);
   if (/^AES . (Internal Loopback Switch|Frequency Lock|Signal)$/.test(c.name)) render(ctl(`AES ${c.name[4]} SRC Bypass`)?.numid);
-  if (/^IEC958 (Right )?Capture Default$/.test(c.name)) renderRx(c.index);
-  if (/^AES . (Deviation|Receive Errors|SRC Input Rate)$/.test(c.name)) renderSignal(LETTERS.indexOf(c.name[4]));
+  if (/^IEC958 (Right )?Capture Default$/.test(c.name)) { renderRx(c.index); renderSignal(c.index); }
+  if (/^AES . (Deviation|Receive Errors|SRC Input Rate|Auto-Muted|Internal Loopback Switch)$/.test(c.name)) renderSignal(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Signal|Deviation)$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdNone(LETTERS.indexOf(c.name[4]));
   if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);

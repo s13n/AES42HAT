@@ -138,6 +138,25 @@ public:
      *            the transmitter. */
     void setMute(bool in, bool out);
 
+    /** Reasons to mute the received signal automatically, bit mask. */
+    enum AutoMute : uint8_t {
+        NOLOCK = 0x01,      //!< Loss of lock, by the chip (RXAMLL, 0x0E bit 3)
+        NONAUDIO = 0x02,    //!< Not linear PCM by the channel status, or a data stream detected by the chip
+        NOTVALID = 0x04,    //!< Samples marked as invalid
+        WAITING = 0x08,     //!< With NONAUDIO: no channel status received yet (only reported)
+    };
+    static constexpr uint8_t autoMuteMask = NOLOCK | NONAUDIO | NOTVALID;
+
+    /** Mute the received signal for the reasons in the mask: on port A unless
+     * it outputs its own input, and on the transmitter where that sends the
+     * received signal. NOLOCK zeroes the receiver's output, the other two act
+     * as setMute(). Like the mode, this only acts while the controller is in
+     * control. */
+    void setAutoMute(uint8_t mask);
+
+    /** Reasons for which the received signal is muted at the moment. */
+    uint8_t autoMuted() const;
+
     /** Processing by the SRC, in register format. It acts on the SRC's output,
      * hence not on port A with the SRC bypassed. */
     struct Src {
@@ -219,6 +238,12 @@ private:
     void requestRegs();         //!< Request writing the register image to the chip
     uint8_t rxMask() const { return validHold_ ? 0x55 : 0x75; }     //!< 0x16, with or without VBIT
     bool rxStatus(uint8_t st2, uint8_t st3);    //!< Evaluate the status of a receive sequence
+    void rxAudio(SrcBus::RxBlock const &blk);   //!< Look for a data stream instead of audio in a good block
+    /** True if the received signal is muted by the controller, not the chip */
+    bool softAutoMute() const { return autoMuted() & ~NOLOCK; }
+    void updateAutoMute();      //!< Mute or unmute, if softAutoMute() has changed
+    /** Number of blocks at the transmit rate for n at single rate */
+    uint8_t atRate(uint8_t n) const { return clock_.div == 3 ? n : clock_.div == 1 ? 2 * n : 4 * n; }
 
     /** RXCKO setting, as set by setRclk(). */
     struct Rclk {
@@ -257,6 +282,15 @@ private:
     bool paused_;               //!< Interrupt was off since the latest block measured
     bool receiving_;            //!< Blocks received since the last loss of lock
     uint8_t volatile validHold_;    //!< Remaining time with VBIT masked, blocks
+    static constexpr uint8_t muteHold = 20;     //!< Blocks (single rate) muted with VBIT masked, then
+    static constexpr uint8_t muteRecheck = 6;   //!< blocks without another report until unmuting
+    static constexpr uint8_t audioBlocks = 2;   //!< Successive good blocks of audio to unmute
+    uint8_t autoMute_;          //!< Reasons to mute automatically, by AutoMute
+    bool autoOn_;               //!< Muted for one of them, as entered in the registers
+    bool nonAudio_;             //!< The signal is a data stream
+    bool volatile invalid_;     //!< Samples marked as invalid (only with NOTVALID)
+    uint8_t audioCount_;        //!< Successive good blocks of audio, up to audioBlocks
+    uint8_t volatile recheck_;  //!< Remaining blocks of muteRecheck
     uint8_t volatile errors_[rxErrors];     //!< Counts by RxError
     uint32_t changes_;          //!< Received blocks with C or U changes in the bytes under change detection
     Integration const &in_;     //!< Channel integration data

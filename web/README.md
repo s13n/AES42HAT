@@ -48,6 +48,11 @@ marked as the last good one, and "Mic sync" isn't offered. A wrong CRCC doesn't 
 here; it is shown with the channel status. The errors need firmware 14 and a driver with
 the control `AES x Receive Errors`.
 
+"Mute automatically" mutes the received signal without lock, on data instead of audio, or on
+invalid samples; "Signal" then says "(muted)" with the reason. "non-audio" is also shown
+without the mute. This needs firmware 16 and a driver with the controls `AES x
+Auto-Mute ... Switch`; see "Automatic mute" in the driver's README.
+
 Input and output of each channel have a mute, which acts at once and, for the input,
 in every capture path. The converter's soft mute is a separate switch among its
 functions, as it behaves differently: it fades. The input's records silence, the

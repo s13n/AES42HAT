@@ -20,7 +20,7 @@ import lpc8.SPI;
  * SPI0 is shared by the four SRC4392. Transfers are organized as sequences,
  * each of which runs entirely under DMA control (see the firmware Readme,
  * "SPI transfer scheduling" and "DMA-driven SPI sequences"):
- * - Receive block of one chip: receiver status 0x13..0x15, SRC ratio
+ * - Receive block of one chip: receiver status 0x12..0x15, SRC ratio
  *   0x32..0x33, then page 1
  *   channel status and user data, back to page 0.
  * - Transmit block of one chip: page 2 channel status and user data, with
@@ -48,7 +48,7 @@ public:
 
     /** Data of one received block, SPI side. */
     struct RxBlock {
-        uint8_t status[3];      //!< Receiver status registers 0x13..0x15
+        uint8_t status[4];      //!< Receiver status registers 0x12..0x15
         uint8_t ratio[2];       //!< SRC input-to-output ratio, registers 0x32..0x33
         uint8_t cs[48];         //!< Page 1 0x00..0x2F: channel status, both channels
         uint8_t u[48];          //!< Page 1 0x40..0x6F: user data, both channels
@@ -128,7 +128,7 @@ private:
     RegBlock regBuf_;
 
     // TXDATCTL words: headers, constant data frames, last data frames
-    uint32_t rxWords_[chips][19];
+    uint32_t rxWords_[chips][20];
     uint32_t txWords_[18];      // for chip 0, chip selects set in startTx()
     uint32_t regWords_[chips][3];
 

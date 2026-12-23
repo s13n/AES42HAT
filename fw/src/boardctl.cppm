@@ -102,12 +102,16 @@ import rclkmeter;
  *   together at the end of the transfer.
  * - 0x26..0x2A Receive error counts, modulo 256 (read-only), see
  *   Channel::RxError: parity, coding, loss of lock, invalid samples, slips.
+ * - 0x2B Automatic mute of the received signal, see Channel::AutoMute: bit 0
+ *   on loss of lock, bit 1 if it isn't audio, bit 2 on invalid samples.
+ * - 0x2C Reasons for which it is muted at the moment (read-only), same bits,
+ *   bit 3 waiting for the first channel status.
  * 0x04..0x0F of all channels are latched at the start of a read transfer.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback, public PhaseMeter::Listener {
 public:
     static constexpr uint8_t address = 0x74;
-    static constexpr uint8_t firmwareVersion = 0x0F;
+    static constexpr uint8_t firmwareVersion = 0x10;
 
     static constexpr uint32_t mclkDefault = 24576000;   //!< Hz, as in the SRC4392 initialization
     static constexpr uint32_t mclkMin = 10000000;       //!< Hz
@@ -148,6 +152,8 @@ public:
         MUTE = 0x21,        //!< Mute of the input and the output
         SRCSET = 0x22,      //!< Processing by the SRC, 4 bytes
         RXERR = 0x26,       //!< Receive error counts, 5 bytes, read-only
+        AUTOMUTE = 0x2B,    //!< Reasons to mute the received signal automatically (Channel::AutoMute)
+        AUTOMUTED = 0x2C,   //!< Those for which it is muted at the moment, read-only
     };
 
     /** Bits of the second SRC processing register. */
@@ -229,6 +235,8 @@ private:
     uint8_t rxPath_[channels];  //!< Receive path registers as written (BYPASS)
     uint8_t rxPathDirty_;       //!< Channels whose receive path was written in this transfer (bit mask)
     uint8_t mute_[channels];    //!< Mute registers as written
+    uint8_t autoMute_[channels];    //!< Automatic mute registers as written
+    uint8_t autoMuteDirty_;     //!< Channels whose automatic mute was written in this transfer (bit mask)
     static constexpr unsigned srcSetSize = 4;
     uint8_t srcSet_[channels][srcSetSize];  //!< SRC processing registers as written
     uint8_t srcSetDirty_;       //!< Channels whose SRC processing was written in this transfer (bit mask)

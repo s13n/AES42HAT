@@ -231,7 +231,7 @@ and U data is read in a single I2C transaction.
 The implementation is in module `srcbus`, used by `Channel` and `Clkmgr`.
 
 Each receive sequence starts by reading the receiver status registers
-0x13..0x15, then the SRC's ratio 0x32..0x33 (input to output rate, 5.11 bits,
+0x12..0x15, then the SRC's ratio 0x32..0x33 (input to output rate, 5.11 bits,
 firmware 13); the host reads both through the register passthrough. The former
 also clears the receive interrupt (RBTI, configured level
 active, and the errors, see "Receive errors"): the INT pin is released, so the level sensitive pin interrupt, which is
@@ -272,6 +272,33 @@ the blocks with a 32 bit count, extended by the reference periods, and bridges t
 Leaving it out made these windows read 3 to 5 ppm too low, presumably as the drift of the
 FTM clock cancels only if receiver and reference cover the same time.
 Tested with samples marked as invalid: 43 pauses in 40 s, deviation +7.3..+10.4 ppm throughout.
+
+### Automatic mute
+
+Firmware 16 can mute the received signal while it isn't usable audio, for each reason
+in the channel's register 0x2B; 0x2C tells which are in effect:
+
+- No lock: the chip does it (RXAMLL, 0x0E bit 3), and only for this reason. It
+  zeroes the output of the DIR.
+- Non-audio: channel status byte 0 bit 1 of either subchannel, or register 0x12, where the
+  chip reports IEC 61937 and DTS streams it recognizes. Unmuted after 2 good blocks of
+  audio. After a loss of lock, the signal stays muted for as long, as the chip
+  unmutes before the first channel status (reported as "waiting"). With the no lock mute
+  off, that only starts with the first block.
+- Invalid samples: VBIT. While muted, VBIT is masked for 20 blocks only (at single
+  rate, more at higher rates) instead of 250; without another report within 6
+  blocks after that, the signal is unmuted, about 0.1 s after the last one.
+
+The latter two use AMUTE and TXMUTE, like the mute at 0x21: port A, unless it outputs its own
+input, and the transmitter with EXTLOOP = 1 or 2. The GPO pins can signal
+non-audio and non-valid data, but aren't wired to the MUTE pins on the board.
+
+Tested with an ATS-2 (2026-12-23), 48 kHz, tone at -12 dBFS: 157 us from the interrupt by an
+invalid sample to the end of the register write that mutes, against 139 samples (2.9 ms)
+of delay in the SRC. With another error just before, the interrupt pause adds
+up to 2 blocks. Loss of signal: the SRC fades out by itself; with the SRC bypassed, port A
+stays at the level of the tone without RXAMLL, and is zero with it. Not tested: a real
+data stream, and the detection by register 0x12.
 
 CSCRC isn't enabled: some sources never send a right CRCC, and the host can check
 it from the data.
@@ -1452,6 +1479,8 @@ Registers of a channel block, by offset from its start:
 | 0x23 | SRC output: bits 1..0 word length (0x2F bits 7..6): 0..3 = 24, 20, 18, 16 bits, dithered; bit 7 soft mute (0x2D bit 4), which ramps the attenuation down to silence and back. It is independent of the mute at 0x21 |
 | 0x24, 0x25 | SRC output attenuation left and right (0x30, 0x31) in units of 0.5 dB |
 | 0x26..0x2A | Receive error counts (firmware 14, read-only), modulo 256: status readings with PARITY, BPERR, UNLOCK, VBIT, OSLIP; see "Receive errors" |
+| 0x2B | Automatic mute of the received signal (firmware 16), see "Automatic mute": bit 0 on loss of lock, bit 1 if it isn't audio, bit 2 on samples marked as invalid; not under host control (PASSTHRU), except bit 0, which stays as it was; takes effect at the end of the transfer; reset value 0 |
+| 0x2C | Reasons for which it is muted at the moment (read-only): same bits; bit 3 no channel status yet |
 
 0x22..0x25 take effect together at the end of the transfer; reset value 0. They
 act on the output of the SRC, i.e. not on port A with the SRC bypassed or with

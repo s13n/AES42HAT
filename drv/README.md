@@ -71,6 +71,8 @@ double, quad speed); capture and playback always run at the same rate.
 | `AES x Transmit Source` | what the output of channel x sends: `Playback` (default), or its own input as external loopback, taken at the `SRC Output`, the `Receiver Output` (clean only if the input is synchronous) or the `Line Input` (the received signal passed on as it is, with its own clock and channel status) |
 | `AES x Internal Loopback Switch` | channel x captures its own playback signal instead of the input (default off); takes precedence over `AES x Capture Path` |
 | `AES x Capture Switch` | off mutes the input: channel x records silence at once, whatever the capture path, also with the internal loopback (firmware 12) |
+| `AES x Auto-Mute No Lock Switch`, `AES x Auto-Mute Non-Audio Switch`, `AES x Auto-Mute Invalid Switch` | mute the received signal while the receiver isn't locked (default on), while it carries data instead of audio (default on), while samples are marked as invalid (default off); see "Automatic mute" (firmware 16) |
+| `AES x Auto-Muted` | whether it is muted at the moment: 4 values, for no lock, non-audio, invalid samples, and no channel status received yet (read only, change notification) |
 | `AES x Playback Switch` | off mutes the output: silence is transmitted, channel status and user data go on; no effect while `AES x Transmit Source` is `Line Input` (firmware 12) |
 | `Console Channel` | `Off`, `AES A`..`AES D`: the microphone whose console (SCHOEPS console mode) is on the UART (`/dev/ttyAMA0`); `Off` ends console mode |
 | `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D, see "Transmitted channel status" |
@@ -243,6 +245,23 @@ Invalid samples and slips are only reported and don't affect the rest. Slips
 occur with the SRC bypassed and an input that isn't synchronous: 6 slips found in a
 recording of 15 s, 6 counted. A wrong CRCC isn't counted, as some sources never
 send a right one; the web page and `aes42hat cs` check it.
+
+## Automatic mute
+
+`AES x Auto-Mute ... Switch` choose the reasons to mute the received signal by itself: the
+recording with every `Capture Path`, but not with the internal loopback, and the output with
+`Transmit Source` = `SRC Output` or `Receiver Output`. `Line Input` isn't affected.
+
+- No lock: with the SRC bypassed, the last signal would otherwise leave a level
+  in the recording; the SRC fades out by itself.
+- Non-audio: a data stream like Dolby E or AC-3 would be loud noise. It is known by the
+  channel status, or if the receiver recognizes an IEC 61937 or DTS stream; a stream wrongly
+  labelled as PCM may get through. So may up to two blocks (8 ms at 48 kHz) when audio changes to data.
+  To record the data itself, switch this off and use `Transparent`, as the SRC would
+  destroy it.
+- Invalid samples: off by default, as some sources mark usable audio, too, which would
+  be silent. Unmuted about 0.1 s after the last one. With the SRC in the path, the
+  mute normally acts before the first invalid sample gets through; without it, some do.
 
 ## Clock sources
 
