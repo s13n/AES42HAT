@@ -38,6 +38,12 @@ derived from the settings, not measured.
 "Capture path" = Transparent always bypasses the converter. If the input has a signal
 but no frequency lock, "SRC bypassed" warns of slips.
 
+"Errors" names the errors the receiver reports at the moment, and afterwards when
+they ended: parity and coding errors and loss of lock in red, invalid samples and slips in
+amber. While parity or coding errors leave no good block, the received channel
+status is marked as the last good one, and "Mic sync" isn't offered. This needs
+firmware 14 and a driver with the control `AES x Receive Errors`.
+
 Input and output of each channel have a mute, which acts at once and, for the input,
 in every capture path. The converter's soft mute is a separate switch among its
 functions, as it behaves differently: it fades. The input's records silence, the

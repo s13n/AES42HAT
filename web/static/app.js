@@ -29,6 +29,34 @@ function averageDeviation(numid, v) {
   deviations.set(numid, [...h, v].slice(-DEV_AVG));
 }
 
+// --- receive errors --------------------------------------------------------
+// The driver counts them by type and notifies new ones, about 4 times a second
+// while they go on. An error counts as current for a while after the latest one.
+
+const ERR_TYPES = ["parity", "coding", "lock lost", "invalid samples", "slips"];
+const ERR_CURRENT_MS = 1500;
+const rxErrors = LETTERS.map(() => ({counts: null, last: [], timer: null}));     // last: time per type
+
+function noteErrors(ch, counts) {
+  const e = rxErrors[ch];
+  if (!counts) return;
+  const now = Date.now();
+  if (e.counts) counts.forEach((n, i) => { if (n > e.counts[i]) e.last[i] = now; });
+  e.counts = [...counts];
+  clearTimeout(e.timer);                // show their end, which isn't notified
+  if (currentErrors(ch).length) e.timer = setTimeout(() => {
+    render(ctl(`AES ${LETTERS[ch]} Receive Errors`)?.numid);
+    render(ctl(`AES ${LETTERS[ch]} Signal`)?.numid);
+  }, ERR_CURRENT_MS + 50);
+}
+
+const currentErrors = ch => ERR_TYPES.filter((_, i) => Date.now() - (rxErrors[ch].last[i] ?? 0) < ERR_CURRENT_MS);
+
+// So many errors that no block gets through: the controller has no phase, and
+// the channel status isn't updated
+const receptionFaulty = ch => ctl(`AES ${LETTERS[ch]} Deviation`)?.value?.[0] === -32768
+  && !!ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0] && /parity|coding/.test(currentErrors(ch));
+
 // --- formatting of values, by the meaning of the control -------------------
 
 const FMT = {
@@ -45,6 +73,13 @@ const FMT = {
     if (c.value[0] === -32768) return lamp("off", "—");
     const h = deviations.get(c.numid) ?? c.value, v = h.reduce((a, b) => a + b) / h.length;
     return `${v >= 0 ? "+" : "−"}${Math.abs(v / 100).toFixed(2)} ppm`;
+  },
+  errors: (c, ch) => {
+    const now = currentErrors(ch), last = rxErrors[ch].last, t = Math.max(0, ...last.filter(Boolean));
+    if (now.length) return lamp(/parity|coding|lock/.test(now) ? "bad" : "warn", now.join(", "));
+    if (!t) return lamp("off", "none");
+    const what = ERR_TYPES.filter((_, i) => last[i] && t - last[i] < ERR_CURRENT_MS);
+    return lamp("off", `none (${what.join(", ")} until ${new Date(t).toLocaleTimeString("en-GB")})`);
   },
   hz: c => c.value[0] ? `${(c.value[0] / 1000).toFixed(2)} kHz` : lamp("off", "—"),
   volt: (c, ch) => {
@@ -210,7 +245,7 @@ function render(numid, force = false) {
   if (/^AES . Phantom Power Switch$/.test(c.name)) render(ctl(c.name.replace("Power Switch", "Voltage"))?.numid);
   if (/^AES . (Internal Loopback Switch|Frequency Lock|Signal)$/.test(c.name)) render(ctl(`AES ${c.name[4]} SRC Bypass`)?.numid);
   if (/^IEC958 (Right )?Capture Default$/.test(c.name)) renderRx(c.index);
-  if (/^AES . Signal$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
+  if (/^AES . (Signal|Deviation)$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdNone(LETTERS.indexOf(c.name[4]));
   if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);
   if (/^AES . (Mic Sync Switch|Signal|Deviation|Remote Mode)$/.test(c.name)) renderSync(LETTERS.indexOf(c.name[4]));
@@ -349,6 +384,7 @@ function fillModes(el, c) {
 function syncObstacle(ch) {
   const L = LETTERS[ch], signal = !!ctl(`AES ${L} Signal`)?.value?.[0], status = micStatus(ch);
   if (!signal) return ["no signal", false];
+  if (receptionFaulty(ch)) return ["reception errors", true];
   if (!status) return [hasUserData(ch) ? "waiting for mic status" : "no mic status", false];
   if (!AES42.hasSync(status)) return ["not supported", true];
   if (ctl(`AES ${L} Remote Mode`)?.value?.[0] !== 0) return ["needs Mode 2", true];
@@ -378,10 +414,11 @@ function renderRx(ch) {
   const r = ctl("IEC958 Right Capture Default", ch);
   const bl = AES3.fromHex(l.value), br = r?.value != null ? AES3.fromHex(r.value) : null;
   const empty = bl.every(x => !x) && (!br || br.every(x => !x));
-  // without a signal the controller keeps the last block received
-  const stale = !ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0] && !empty;
+  // without a signal or good blocks, the controller keeps the last block received
+  const why = !ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0] ? "no signal" : receptionFaulty(ch) ? "reception errors" : "";
+  const stale = !!why && !empty;
   const fs = sampleRateHz();
-  let html = stale ? `<p class="warn small">no signal: last block received</p>` : "";
+  let html = stale ? `<p class="warn small">${why}: last good block</p>` : "";
   if (!br || sameBlock(bl, br)) {
     html += `<dl class="csdl">${csRows(bl, fs)}</dl>`;
   } else {
@@ -392,7 +429,7 @@ function renderRx(ch) {
   host.classList.toggle("stale", stale);
   // in the collapsed panel's title: only what is out of the ordinary
   const notes = [], blocks = br ? [bl, br] : [bl];
-  if (stale) notes.push(lamp("off", "no signal"));
+  if (stale) notes.push(lamp(why === "no signal" ? "off" : "warn", why));
   else if (!empty) {
     if (blocks.some(b => !(b[0] & 1))) notes.push(lamp("warn", "consumer"));
     if (blocks.some(b => (b[0] & 1) && AES3.crcc(b) !== b[23])) notes.push(lamp("bad", "CRCC wrong"));
@@ -793,6 +830,7 @@ async function load() {
   $("#readonly").hidden = !readOnly;
   bind();
   buildRaw();
+  LETTERS.forEach((L, ch) => noteErrors(ch, ctl(`AES ${L} Receive Errors`)?.value));
   for (const n of controls.keys()) render(n);
   setConn("ok", "connected");
 }
@@ -834,6 +872,7 @@ function update(numid, value) {
   if (!c) return;
   c.value = value && value.error ? null : value;
   if (/^AES . Deviation$/.test(c.name)) averageDeviation(numid, c.value?.[0]);
+  if (/^AES . Receive Errors$/.test(c.name)) noteErrors(LETTERS.indexOf(c.name[4]), c.value);
   render(numid);
 }
 
