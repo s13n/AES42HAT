@@ -77,8 +77,8 @@ static std::initializer_list<std::byte> const srcInitData0 = {
     0x00_y, // Register 13: Receiver Status Register 1 (Read-Only)
     0x00_y, // Register 14: Receiver Status Register 2 (Read-Only)
     0x00_y, // Register 15: Receiver Status Register 3 (Read-Only)
-    0x01_y, // Register 16: Receiver Interrupt Mask Register 1
-    0x00_y, // Register 17: Receiver Interrupt Mask Register 2
+    0x75_y, // Register 16: Receiver Interrupt Mask Register 1: RBTI, PARITY, VBIT, BPERR, UNLOCK (Channel::rxMask())
+    0x01_y, // Register 17: Receiver Interrupt Mask Register 2: OSLIP
     0x02_y, // Register 18: Receiver Interrupt Mode Register 1
     0x00_y, // Register 19: Receiver Interrupt Mode Register 2
     0x00_y, // Register 1A: Receiver Interrupt Mode Register 3
@@ -131,8 +131,8 @@ static std::initializer_list<std::byte> const srcInitData = {
     0x00_y, // Register 13: Receiver Status Register 1 (Read-Only)
     0x00_y, // Register 14: Receiver Status Register 2 (Read-Only)
     0x00_y, // Register 15: Receiver Status Register 3 (Read-Only)
-    0x01_y, // Register 16: Receiver Interrupt Mask Register 1
-    0x00_y, // Register 17: Receiver Interrupt Mask Register 2
+    0x75_y, // Register 16: Receiver Interrupt Mask Register 1: RBTI, PARITY, VBIT, BPERR, UNLOCK (Channel::rxMask())
+    0x01_y, // Register 17: Receiver Interrupt Mask Register 2: OSLIP
     0x02_y, // Register 18: Receiver Interrupt Mode Register 1
     0x00_y, // Register 19: Receiver Interrupt Mode Register 2
     0x00_y, // Register 1A: Receiver Interrupt Mode Register 3
@@ -225,7 +225,7 @@ static Channel chan[4] = {
     { i_channel[2], srcbus, ftm0, pint, svcreq, phasemeter },
     { i_channel[3], srcbus, ftm0, pint, svcreq, phasemeter }
 };
-static Clkmgr clkmgr{pint, srcbus, 4, ftm0, 0, 1, phasemeter};
+static Clkmgr clkmgr{pint, srcbus, 4, ftm0, 0, 1, phasemeter, chan};
 // The WKT runs from the low power oscillator (CLKSEL = 1), nominally 10 kHz
 // but with a wide tolerance; about one measurement per second is enough.
 static ConsoleOutput consoleOut{ usart1, usart0, i_SWM0, chan };   // microphone console output to the host

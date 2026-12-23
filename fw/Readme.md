@@ -234,9 +234,39 @@ Each receive sequence starts by reading the receiver status registers
 0x13..0x15, then the SRC's ratio 0x32..0x33 (input to output rate, 5.11 bits,
 firmware 13); the host reads both through the register passthrough. The former
 also clears the receive interrupt (RBTI, configured level
-active): the INT pin is released, so the level sensitive pin interrupt, which is
+active, and the errors, see "Receive errors"): the INT pin is released, so the level sensitive pin interrupt, which is
 disabled while the sequence runs and re-enabled at its completion, fires once per
 block (verified on the target: 250 receive sequences per second at 48 kHz).
+
+### Receive errors
+
+The SRC4392 sets a receiver status bit only if it is enabled as an interrupt
+source. The data sheet is ambiguous about it; verified for PARITY with an ATS-2 sending
+parity errors: 0x14 bit 6 stayed 0 with 0x16 = 0x01, and was set with 0x16 = 0x41.
+So up to firmware 13, UNLOCK was evaluated, but never set. Firmware 14 enables PARITY, BPERR,
+UNLOCK, VBIT (0x16 = 0x75) and OSLIP (0x17 = 0x01), which then share the INT pin
+with the block start. The status read first in the receive sequence tells what
+caused the interrupt (`Channel::rxStatus()`):
+
+- PARITY, BPERR, UNLOCK: the reception is faulty. The block's phase, channel status
+  and user data are discarded.
+- VBIT, OSLIP: only counted. Channel status and user data are used, but not the
+  phase of this block, since the edge captured may not be that of the block start.
+- After any of them, the pin interrupt stays off for 1..2 transmit blocks:
+  errors in every subframe would else cause interrupts at that rate, at the expense of
+  the other channels. The first capture afterwards may be old and isn't used.
+- A source may mark all its samples as invalid. VBIT is therefore masked for 250
+  blocks after each report, so it costs a few blocks per second at most.
+- Without a signal, i.e. after UNLOCK until the next block, nothing is counted: a
+  change of MCLK also makes the receiver report BPERR and UNLOCK.
+
+Tested with an ATS-2 (2026-12-23): continuous parity errors make phase and deviation
+invalid, and both return by themselves when the errors end; samples marked as invalid are
+reported about once per second, with phase and deviation staying valid. Unplugged or
+interrupted: one BPERR and UNLOCK.
+
+CSCRC isn't enabled: some sources never send a right CRCC, and the host can check
+it from the data.
 
 Open points:
 
@@ -1413,6 +1443,7 @@ Registers of a channel block, by offset from its start:
 | 0x22 | SRC processing (firmware 13), as register 0x2E: bit 5 AUTODEM (de-emphasis by the received channel status), bits 4..3 DEM (de-emphasis off, 48, 44.1, 32 kHz), bits 1..0 IGRP (64, 32, 16, 8 samples pre-buffered). DDN (bit 2) can't be set, as it causes aliasing unless the output rate is higher than the input rate |
 | 0x23 | SRC output: bits 1..0 word length (0x2F bits 7..6): 0..3 = 24, 20, 18, 16 bits, dithered; bit 7 soft mute (0x2D bit 4), which ramps the attenuation down to silence and back. It is independent of the mute at 0x21 |
 | 0x24, 0x25 | SRC output attenuation left and right (0x30, 0x31) in units of 0.5 dB |
+| 0x26..0x2A | Receive error counts (firmware 14, read-only), modulo 256: status readings with PARITY, BPERR, UNLOCK, VBIT, OSLIP; see "Receive errors" |
 
 0x22..0x25 take effect together at the end of the transfer; reset value 0. They
 act on the output of the SRC, i.e. not on port A with the SRC bypassed or with

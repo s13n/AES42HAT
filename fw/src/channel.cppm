@@ -189,6 +189,25 @@ public:
 
     uint32_t changes() const { return changes_; }
 
+    /** Errors reported by the receiver, counted by type. */
+    enum RxError : uint8_t {
+        PARITY,         //!< Parity error
+        CODING,         //!< Bipolar encoding error
+        UNLOCK,         //!< Loss of receiver lock
+        INVALID,        //!< Validity bit set: samples marked as invalid by the source
+        SLIP,           //!< Port A repeated or lost samples of the receiver (OSLIP)
+    };
+    static constexpr unsigned rxErrors = 5;
+
+    /** Status readings with error e, modulo 256. As the interrupt pauses after
+     * an error, this isn't the number of the errors themselves.
+     * Only counted while blocks are received, up to the loss of lock. */
+    uint8_t errorCount(unsigned e) const { return e < rxErrors ? errors_[e] : 0; }
+
+    /** Called with every transmitted block (BLS), in interrupt context: ends
+     * the pauses after an error. */
+    void tick();
+
     /** True if the received channel status of the right subchannel indicates
      * user data per IEC 62537, as a microphone in (Schoeps) console mode does. */
     bool consoleMode() const;
@@ -198,6 +217,8 @@ public:
 private:
     void applyMode();           //!< Set the mode dependent register fields in the image
     void requestRegs();         //!< Request writing the register image to the chip
+    uint8_t rxMask() const { return validHold_ ? 0x55 : 0x75; }     //!< 0x16, with or without VBIT
+    bool rxStatus(uint8_t st2, uint8_t st3);    //!< Evaluate the status of a receive sequence
 
     /** RXCKO setting, as set by setRclk(). */
     struct Rclk {
@@ -227,6 +248,15 @@ private:
     Handler *regListener_;      //!< Posted when a register write has completed
     uint64_t volatile csEnable_;    //!< Bit per page 1 C buffer byte (0x00..0x2F) under change detection
     uint64_t volatile uEnable_;     //!< Bit per page 1 U buffer byte (0x40..0x6F) under change detection
+    static constexpr uint8_t pauseTicks = 2;    //!< Blocks (BLS) without receive interrupt after an error
+    static constexpr uint8_t validTicks = 250;  //!< Blocks with VBIT masked after it was reported
+    uint16_t capture_;          //!< Capture of the interrupt being served
+    uint16_t captureRef_;       //!< BLS capture then
+    uint8_t volatile pause_;    //!< Remaining pause of the receive interrupt, blocks
+    bool resumed_;              //!< First interrupt after a pause: its capture may be old
+    bool receiving_;            //!< Blocks received since the last loss of lock
+    uint8_t volatile validHold_;    //!< Remaining time with VBIT masked, blocks
+    uint8_t volatile errors_[rxErrors];     //!< Counts by RxError
     uint32_t changes_;          //!< Received blocks with C or U changes in the bytes under change detection
     Integration const &in_;     //!< Channel integration data
     SrcBus &bus_;               //!< SPI bus to the SRC4392 chips

@@ -100,12 +100,14 @@ import rclkmeter;
  *   soft mute; 0x24,
  *   0x25 attenuation left and right in units of 0.5 dB. They take effect
  *   together at the end of the transfer.
+ * - 0x26..0x2A Receive error counts, modulo 256 (read-only), see
+ *   Channel::RxError: parity, coding, loss of lock, invalid samples, slips.
  * 0x04..0x0F of all channels are latched at the start of a read transfer.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback, public PhaseMeter::Listener {
 public:
     static constexpr uint8_t address = 0x74;
-    static constexpr uint8_t firmwareVersion = 0x0D;
+    static constexpr uint8_t firmwareVersion = 0x0E;
 
     static constexpr uint32_t mclkDefault = 24576000;   //!< Hz, as in the SRC4392 initialization
     static constexpr uint32_t mclkMin = 10000000;       //!< Hz
@@ -145,6 +147,7 @@ public:
         RXPATH = 0x20,      //!< Receive path: SRC bypass, receiver lock
         MUTE = 0x21,        //!< Mute of the input and the output
         SRCSET = 0x22,      //!< Processing by the SRC, 4 bytes
+        RXERR = 0x26,       //!< Receive error counts, 5 bytes, read-only
     };
 
     /** Bits of the second SRC processing register. */

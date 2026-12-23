@@ -62,8 +62,9 @@ double, quad speed); capture and playback always run at the same rate.
 | `AES x Phantom Power Switch` | AES42 phantom power of channel x |
 | `AES x Remote Mode` | `Mode 2` / `Mode 3` remote control |
 | `AES x Mic Sync Switch` | mode 2 synchronization of the microphone |
-| `AES x Signal` | blocks are received (read only) |
-| `AES x Deviation` | received rate against the transmitted one, 0.01 ppm; -32768: no signal (read only) |
+| `AES x Signal` | blocks are received, with or without errors (read only) |
+| `AES x Receive Errors` | 5 counts since the driver was loaded: parity errors, coding errors, losses of receiver lock, invalid samples (validity bit), slips (firmware 14, read only, change notification); see "Receive errors" |
+| `AES x Deviation` | received rate against the transmitted one, 0.01 ppm; -32768: no signal, or only blocks with errors (read only) |
 | `AES x Phantom Voltage` | 0.1 V; reading it clears the channel's phantom fault service request |
 | `AES x User Data` | user bits of the latest block received, 24 bytes of the left and 24 of the right subchannel; AES42 microphones send their status there in several pages, one per block (read only) |
 | `AES x Remote Command` | sends up to 4 AES42 remote commands once: 8 bytes, pairs of command and data byte (AES42 annex A), unused pairs `0xff 0xff`; needs phantom power and `Mode 2`. Write only, so `alsactl` doesn't save and repeat them |
@@ -226,6 +227,22 @@ format. It needs both 50/15 µs emphasis and the sampling rate (32, 44.1 or 48
 kHz) indicated in the channel status: with the rate "not indicated", it does
 nothing, and the fixed settings are the way out. A rate marked as x 1/1.001 (byte 4)
 is recognized, too.
+
+## Receive errors
+
+`AES x Receive Errors` counts status readings of the receiver that report an
+error, not single errors: the controller pauses for about a block after each, so
+continuous errors at 48 kHz count about 150 times per second. A block with parity
+or coding errors or a loss of lock isn't used for phase, deviation, channel status and
+user data. While errors continue, there is no block left: `AES x Signal` stays on,
+but the deviation is invalid, frequency lock is lost, `Capture Path` = `Auto`
+takes the SRC, and the channel can't be selected as `Clock Source`. The audio is passed on
+all the same (parity errors of an ATS-2, whose tone was recorded undisturbed).
+
+Invalid samples and slips are only reported and don't affect the rest. Slips
+occur with the SRC bypassed and an input that isn't synchronous: 6 slips found in a
+recording of 15 s, 6 counted. A wrong CRCC isn't counted, as some sources never
+send a right one; the web page and `aes42hat cs` check it.
 
 ## Clock sources
 

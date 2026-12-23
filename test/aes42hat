@@ -74,6 +74,8 @@ CH_MUTE = 0x21          # bit 0 input (port A output), bit 1 output (transmitter
 MUTES = {"in": 0x01, "out": 0x02}
 
 CH_SRC = 0x22           # SRC processing: ctrl (as register 0x2E), word length and soft mute (bit 7), attenuation L, R (firmware 13)
+CH_RXERR = 0x26         # receive error counts, modulo 256: parity, coding, unlock, invalid, slip (firmware 14)
+RXERRORS = ["parity", "coding", "unlock", "invalid", "slip"]
 SRC_DEEMPH = {"off": 0x00, "auto": 0x20, "48": 0x08, "44.1": 0x10, "32": 0x18}
 SRC_DELAY = [64, 32, 16, 8]
 SRC_BITS = [24, 20, 18, 16]
@@ -417,6 +419,16 @@ def cmd_mute(hat, args):
         return
     for c, d in res.items():
         print(f"{c}: " + " ".join(f"{k}={'on' if v else 'off'}" for k, v in d.items()))
+
+
+def cmd_errors(hat, args):
+    res = {CHANNELS[ch]: dict(zip(RXERRORS, hat.board_read(chreg(ch, CH_RXERR), len(RXERRORS))))
+           for ch in parse_channels(args.channel)}
+    if args.json:
+        print(json.dumps(res))
+        return
+    for c, d in res.items():
+        print(f"{c}: " + " ".join(f"{k}={v}" for k, v in d.items()))
 
 
 def cmd_src(hat, args):
@@ -1389,6 +1401,13 @@ def main(argv=None):
     s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
     s.add_argument("items", nargs="*", metavar="NAME=on|off", help="in, out")
     s.set_defaults(func=cmd_mute)
+
+    s = sub.add_parser("errors", help="show the receive error counts (firmware 14)",
+                       description="Status readings with the error, modulo 256: parity, coding (bipolar "
+                       "encoding), unlock (loss of receiver lock), invalid (validity bit set), slip (samples "
+                       "repeated or lost with the SRC bypassed). Not the number of the errors themselves.")
+    s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
+    s.set_defaults(func=cmd_errors)
 
     s = sub.add_parser("src", help="show or set the processing by the SRC (firmware 13)",
                        usage="%(prog)s [CH] [deemph=off|auto|32|44.1|48] [delay=64|32|16|8] [bits=24|20|18|16] [vol=DB[,DB]] [mute=on|off]",

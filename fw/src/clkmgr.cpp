@@ -6,6 +6,7 @@
  */
 module;
 #include <cstdint>
+#include <span>
 #include "externs.h"
 module clkmgr;
 
@@ -18,13 +19,15 @@ void Clkmgr::isr() {
     else
         bus_.requestTx();       // interrupt served late
     phase_.reference(bls);
+    for (auto &c : chans_)
+        c.tick();
 }
 
 void Clkmgr::compareMatch() {
     bus_.requestTx();
 }
 
-Clkmgr::Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq, lpc865::Ftm &ftm, uint8_t refCh, uint8_t cmpCh, PhaseMeter &phase)
+Clkmgr::Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq, lpc865::Ftm &ftm, uint8_t refCh, uint8_t cmpCh, PhaseMeter &phase, std::span<Channel> chans)
     : irq_{irq}
     , refCh_{refCh}
     , cmpCh_{cmpCh}
@@ -32,6 +35,7 @@ Clkmgr::Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq, lpc865::Ftm &ftm, u
     , bus_{bus}
     , ftm_{ftm}
     , phase_{phase}
+    , chans_{chans}
 {
     pint_.attach(irq_, 1, *this);
 }

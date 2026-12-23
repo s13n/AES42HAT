@@ -86,6 +86,14 @@
  * Input Rate" (read-only) is the input's rate in Hz as the converter measures
  * it, 0 without a signal.
  *
+ * Receive errors (firmware 14 or later): "AES x Receive Errors" (read-only,
+ * with change notifications) has 5 counts since the driver was loaded: parity
+ * errors, coding errors, losses of receiver lock, invalid samples (validity
+ * bit) and slips (samples repeated or lost with the SRC bypassed). They count
+ * status readings with the error, not single errors: after an error, the
+ * controller pauses for about a block. It discards phase, channel status and
+ * user data of a block with parity or coding errors or loss of lock.
+ *
  * Optional GPIOs: reset-gpios is the control processor's reset (GPIO12 on
  * the Pi, active low), released at probe; while the driver holds it, ISP
  * flashing through the UART needs the driver unbound first (SWD flashing
@@ -150,6 +158,12 @@
 #define SRCSET_MUTE		0x80	/* byte 1: soft mute; bits 1..0: word length */
 					/* bytes 2, 3: attenuation, 0.5 dB */
 #define CTL_SRC_VERSION		13
+#define CTL_CH_RXERR		0x26	/* receive error counts (firmware 14), modulo 256, see below */
+#define RXERR_PARITY		0
+#define RXERR_CODING		1	/* then loss of lock, invalid samples, slips */
+#define RXERR_COUNT		5
+#define CTL_RXERR_VERSION	14
+#define RXERR_FAULTY		4	/* readings per window that tell a faulty signal */
 #define MODE_EXTLOOP		0x06	/* source of the transmitted signal, 2 bits */
 #define MODE_EXTLOOP_SHIFT	1
 #define MODE_INTLOOP		0x08	/* port A outputs its own input */
@@ -230,7 +244,11 @@ struct aes42hat_rx {
 	unsigned int good;		/* successive windows meeting the criteria */
 	s32 prev_phase;			/* phase of the previous window, if valid */
 	bool prev_valid;
-	struct snd_kcontrol *kc_lock, *kc_bypass;	/* for change notifications */
+	struct snd_kcontrol *kc_lock, *kc_bypass, *kc_err;	/* for change notifications */
+	u32 err[RXERR_COUNT];		/* receive errors since probe */
+	u8 err_prev[RXERR_COUNT];	/* the controller's counts, as last read */
+	bool err_seen;			/* err_prev is valid */
+	bool faulty;			/* continuing parity or coding errors in the latest window */
 };
 
 #define AES42HAT_VOL_MAX	255	/* 0 dB; 0.5 dB steps */
@@ -261,6 +279,7 @@ struct aes42hat {
 	bool has_rxpath;		/* firmware with the receive path register */
 	bool has_mute;			/* firmware with the mute register */
 	bool has_src;			/* firmware with the SRC processing registers */
+	bool has_rxerr;			/* firmware with the receive error counts */
 	struct aes42hat_srcset srcset[AES42HAT_CHANNELS];
 	struct aes42hat_rx rx[AES42HAT_CHANNELS];
 	u8 meas_count;			/* measurement count last evaluated */
@@ -947,9 +966,17 @@ static int aes42hat_remote_info(struct snd_kcontrol *kcontrol, struct snd_ctl_el
 	return snd_ctl_enum_info(uinfo, 1, ARRAY_SIZE(aes42hat_remote_texts), aes42hat_remote_texts);
 }
 
+/* A signal with errors is one, too: its phase is invalid, though */
+static int channel_signal(struct aes42hat *hat, int ch)
+{
+	int ret = ctl_channel_receiving(hat, ch);
+
+	return ret ? ret : READ_ONCE(hat->rx[ch].faulty);
+}
+
 static int aes42hat_signal_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
-	int ret = ctl_channel_receiving(kctl_hat(kcontrol), PV_CH(kcontrol->private_value));
+	int ret = channel_signal(kctl_hat(kcontrol), PV_CH(kcontrol->private_value));
 
 	if (ret < 0)
 		return ret;
@@ -1563,6 +1590,30 @@ static int aes42hat_rx_eval(struct aes42hat *hat, int ch)
 	return notify;
 }
 
+/*
+ * Add up the receive errors of a channel (hat->lock held); called for every
+ * measurement window, before the controller's counts can wrap. Returns 4 if
+ * there are new ones, to notify their control, else 0.
+ */
+static int aes42hat_rx_errors(struct aes42hat *hat, int ch)
+{
+	struct aes42hat_rx *r = &hat->rx[ch];
+	u8 cnt[RXERR_COUNT], n[RXERR_COUNT] = { 0 };
+	int i, any = 0;
+
+	if (!hat->has_rxerr || ctl_ch_read(hat, ch, CTL_CH_RXERR, cnt, sizeof(cnt)))
+		return 0;
+	for (i = 0; r->err_seen && i < RXERR_COUNT; i++) {
+		n[i] = cnt[i] - r->err_prev[i];
+		r->err[i] += n[i];
+		any |= n[i];
+	}
+	memcpy(r->err_prev, cnt, sizeof(cnt));
+	r->err_seen = true;
+	WRITE_ONCE(r->faulty, n[RXERR_PARITY] + n[RXERR_CODING] >= RXERR_FAULTY);
+	return any ? 4 : 0;
+}
+
 static void aes42hat_rx_work(struct work_struct *work)
 {
 	struct aes42hat *hat = container_of(to_delayed_work(work), struct aes42hat, rx_work);
@@ -1576,7 +1627,7 @@ static void aes42hat_rx_work(struct work_struct *work)
 		hat->meas_count = count;
 		hat->meas_seen = true;
 		for (ch = 0; ch < AES42HAT_CHANNELS; ch++)
-			notify[ch] = aes42hat_rx_eval(hat, ch);
+			notify[ch] = aes42hat_rx_eval(hat, ch) | aes42hat_rx_errors(hat, ch);
 	}
 	mutex_unlock(&hat->lock);
 
@@ -1585,6 +1636,8 @@ static void aes42hat_rx_work(struct work_struct *work)
 			snd_ctl_notify(hat->card, SNDRV_CTL_EVENT_MASK_VALUE, &hat->rx[ch].kc_lock->id);
 		if (notify[ch] & 2)
 			snd_ctl_notify(hat->card, SNDRV_CTL_EVENT_MASK_VALUE, &hat->rx[ch].kc_bypass->id);
+		if (notify[ch] & 4)
+			snd_ctl_notify(hat->card, SNDRV_CTL_EVENT_MASK_VALUE, &hat->rx[ch].kc_err->id);
 	}
 	schedule_delayed_work(&hat->rx_work, msecs_to_jiffies(AES42HAT_RX_POLL_MS));
 }
@@ -1882,7 +1935,7 @@ static int aes42hat_inrate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	int ch = PV_CH(kcontrol->private_value), ret;
 	u8 buf[2];
 
-	ret = ctl_channel_receiving(hat, ch);	/* else the ratio isn't updated */
+	ret = channel_signal(hat, ch);	/* else the ratio isn't updated */
 	if (ret < 0)
 		return ret;
 	uc->value.integer.value[0] = 0;
@@ -1925,9 +1978,41 @@ static const struct snd_kcontrol_new aes42hat_src_controls[] = {
 	AES42HAT_SRC_CONTROLS(3, "D"),
 };
 
+static int aes42hat_rxerr_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = RXERR_COUNT;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = INT_MAX;
+	return 0;
+}
+
+static int aes42hat_rxerr_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	const struct aes42hat_rx *r = &kctl_hat(kcontrol)->rx[PV_CH(kcontrol->private_value)];
+	int i;
+
+	for (i = 0; i < RXERR_COUNT; i++)
+		uc->value.integer.value[i] = READ_ONCE(r->err[i]) & INT_MAX;
+	return 0;
+}
+
+#define AES42HAT_RXERR_CONTROL(ch, letter)						\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Receive Errors",	\
+	  .access = SNDRV_CTL_ELEM_ACCESS_READ, .info = aes42hat_rxerr_info,		\
+	  .get = aes42hat_rxerr_get, .private_value = CH_PV(ch, 0) }
+
+static const struct snd_kcontrol_new aes42hat_rxerr_controls[] = {
+	AES42HAT_RXERR_CONTROL(0, "A"),
+	AES42HAT_RXERR_CONTROL(1, "B"),
+	AES42HAT_RXERR_CONTROL(2, "C"),
+	AES42HAT_RXERR_CONTROL(3, "D"),
+};
+
 /* Component probe: add the IEC958 controls straight to the card (private
  * data = component, like the component controls), with firmware 12 the
- * mutes, with firmware 13 the SRC's processing, and with firmware 6 the
+ * mutes, with firmware 13 the SRC's processing, with firmware 14 the
+ * receive errors, and with firmware 6 the
  * receive path controls, whose pointers the notifications need; then start
  * the SRC bypass policy. */
 static int aes42hat_component_probe(struct snd_soc_component *component)
@@ -1973,6 +2058,13 @@ static int aes42hat_component_probe(struct snd_soc_component *component)
 		else if (i % 3 == 2)
 			r->kc_bypass = kc;
 	}
+	for (i = 0; hat->has_rxerr && i < ARRAY_SIZE(aes42hat_rxerr_controls); i++) {
+		kc = snd_ctl_new1(&aes42hat_rxerr_controls[i], component);
+		ret = snd_ctl_add(card, kc);
+		if (ret)
+			return ret;
+		hat->rx[i].kc_err = kc;
+	}
 	/* start from the SRC on all channels */
 	mutex_lock(&hat->lock);
 	for (i = 0; i < AES42HAT_CHANNELS; i++) {
@@ -1981,6 +2073,7 @@ static int aes42hat_component_probe(struct snd_soc_component *component)
 		hat->rx[i].freq_lock = false;
 		hat->rx[i].good = 0;
 		hat->rx[i].prev_valid = false;
+		hat->rx[i].err_seen = false;
 		srcset_apply(hat, i);
 	}
 	hat->meas_seen = false;
@@ -2212,6 +2305,7 @@ static int aes42hat_probe(struct i2c_client *client)
 	hat->has_rxpath = ret >= CTL_RXPATH_VERSION;
 	hat->has_mute = ret >= CTL_MUTE_VERSION;
 	hat->has_src = ret >= CTL_SRC_VERSION;
+	hat->has_rxerr = ret >= CTL_RXERR_VERSION;
 	INIT_DELAYED_WORK(&hat->rx_work, aes42hat_rx_work);
 
 	hat->cs2000 = devm_i2c_new_dummy_device(dev, client->adapter, CS2000_ADDR);

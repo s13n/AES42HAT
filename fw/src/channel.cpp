@@ -279,13 +279,66 @@ bool Channel::consoleMode() const {
 }
 
 void Channel::isr() {
-    phase_.block(in_.in.addr, ftm_.getCapture(in_.tch), ftm_.getCapture(in_.rch));
+    // What caused the interrupt is only known from the status, see rxStatus()
+    capture_ = ftm_.getCapture(in_.tch);
+    captureRef_ = ftm_.getCapture(in_.rch);
     pint_.disable(in_.irq);     // re-enabled when the receive sequence has completed
     bus_.requestRx(in_.in.addr);
 }
 
+/* The SRC4392 only sets the status bits that are enabled as interrupt sources
+ * (tested with PARITY), so the errors share the INT pin with the block start.
+ * Returns whether the channel status and user data read are those of a new
+ * block received without errors. */
+bool Channel::rxStatus(uint8_t st2, uint8_t st3) {
+    constexpr uint8_t RBTI = 0x01, UNLK = 0x04, BPERR = 0x10, VBIT = 0x20, PAR = 0x40;
+    bool const slip = st3 & 0x01;
+    // Without a signal, a change of MCLK upsets the receiver, too: not an error
+    if (st2 & RBTI)
+        receiving_ = true;
+    auto count = [this](bool on, RxError e) { if (on && receiving_) errors_[e] = uint8_t(errors_[e] + 1); };
+    count(st2 & PAR, PARITY);
+    count(st2 & BPERR, CODING);
+    count(st2 & UNLK, UNLOCK);
+    count(st2 & VBIT, INVALID);
+    count(slip, SLIP);
+    if (st2 & UNLK)
+        receiving_ = false;
+
+    bool const other = slip || (st2 & (UNLK | BPERR | VBIT | PAR));
+    // The capture is only that of the block start if nothing else pulled INT
+    // low, and if it isn't left from the time the interrupt was off
+    if ((st2 & RBTI) && !other && !resumed_)
+        phase_.block(in_.in.addr, capture_, captureRef_);
+    resumed_ = false;
+    if ((st2 & VBIT) && !mode_.host) {
+        // Not an error of the reception: a source may mark all its samples.
+        // Keep it from the interrupt for a while, so the blocks get through
+        validHold_ = validTicks;
+        src_.regs()[0x16 - 1] = std::byte(rxMask());
+        requestRegs();
+    }
+    // Errors may follow each other at the subframe rate: pause the interrupt,
+    // to leave the SPI bus and the CPU to the other channels
+    if (other)
+        pause_ = pauseTicks;
+    return (st2 & RBTI) && !(st2 & (UNLK | BPERR | PAR));
+}
+
+void Channel::tick() {
+    if (validHold_ && (validHold_ = validHold_ - 1, !validHold_) && !mode_.host) {
+        src_.regs()[0x16 - 1] = std::byte(rxMask());
+        requestRegs();
+    }
+    if (pause_ && (pause_ = pause_ - 1, !pause_)) {
+        resumed_ = true;
+        pint_.enable(in_.irq, 4);
+    }
+}
+
 void Channel::rxDone(SrcBus::RxBlock const &blk) {
-    if (!suspended_) {
+    bool const good = rxStatus(blk.status[1], blk.status[2]);
+    if (!suspended_ && good) {
         auto cs = src_.updateCS(std::as_bytes(std::span(blk.cs))) & csEnable_;
         auto u = src_.updateU(std::as_bytes(std::span(blk.u))) & uEnable_;
         if (cs || u) {
@@ -293,13 +346,16 @@ void Channel::rxDone(SrcBus::RxBlock const &blk) {
             sr_.set(ServiceRequest::channel(in_.in.addr),
                     (cs ? ServiceRequest::CS_CHANGED : 0) | (u ? ServiceRequest::U_CHANGED : 0));
         }
+    }
+    if (!suspended_) {
         auto regs = src_.regs();
         for (unsigned i = 0; i < 3; ++i)
             regs[0x13 - 1 + i] = std::byte(blk.status[i]);  // receiver status 0x13..0x15
         for (unsigned i = 0; i < 2; ++i)
             regs[0x32 - 1 + i] = std::byte(blk.ratio[i]);   // SRC ratio 0x32..0x33
     }
-    pint_.enable(in_.irq, 4);
+    if (!pause_)
+        pint_.enable(in_.irq, 4);   // else tick() does
 }
 
 bool Channel::txPrepare(SrcBus::TxBlock &blk) {
@@ -356,6 +412,13 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , regListener_{nullptr}
     , csEnable_{0}
     , uEnable_{0}
+    , capture_{0}
+    , captureRef_{0}
+    , pause_{0}
+    , resumed_{false}
+    , receiving_{false}
+    , validHold_{0}
+    , errors_{}
     , changes_{0}
     , in_{in}
     , bus_{bus}

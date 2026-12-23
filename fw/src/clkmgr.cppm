@@ -8,6 +8,7 @@
 
 module;
 #include <cstdint>
+#include <span>
 export module clkmgr;
 import handler;
 import nvic_drv;
@@ -43,7 +44,7 @@ public:
     void isr() override;
     void compareMatch() override;
 
-    Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq, lpc865::Ftm &ftm, uint8_t refCh, uint8_t cmpCh, PhaseMeter &phase);
+    Clkmgr(lpc865::Pint &pint, SrcBus &bus, uint8_t irq, lpc865::Ftm &ftm, uint8_t refCh, uint8_t cmpCh, PhaseMeter &phase, std::span<Channel> chans);
 
 private:
     static constexpr uint16_t txDelay = 525;    //!< 70 us in FTM0 counts (7.5 MHz)
@@ -55,6 +56,7 @@ private:
     SrcBus &bus_;
     lpc865::Ftm &ftm_;
     PhaseMeter &phase_;
+    std::span<Channel> chans_;  //!< Informed of every BLS (Channel::tick())
 };
 
 

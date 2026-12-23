@@ -183,6 +183,8 @@ uint8_t BoardControl::readChannel(unsigned ch, unsigned off) {
         return mute_[ch];
     case SRCSET ... SRCSET + srcSetSize - 1:
         return srcSet_[ch][off - SRCSET];
+    case RXERR ... RXERR + Channel::rxErrors - 1:
+        return ch < chans_.size() ? chans_[ch].errorCount(off - RXERR) : 0;
     default:
         return 0;
     }
