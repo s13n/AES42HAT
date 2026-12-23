@@ -61,8 +61,9 @@
  * is in control.
  *
  * Receive path (firmware 6 or later): "AES x Capture Path" chooses SRC (the
- * SRC4392's sample rate converter always) or Auto (the receiver output
- * directly while the input is synchronous). "AES x Frequency Lock" and
+ * SRC4392's sample rate converter always), Auto (the receiver output
+ * directly while the input is synchronous) or Transparent (the receiver output
+ * always, with slips while the input isn't synchronous). "AES x Frequency Lock" and
  * "AES x SRC Bypass" (read-only, with change notifications) report the
  * state. Frequency lock: input at the sampling rate in effect, receiver
  * locked, phase within the frame within +/-25 % (AES11) and moving by at
@@ -74,7 +75,16 @@
  *
  * Mutes (firmware 12 or later): "AES x Capture Switch" and "AES x Playback
  * Switch", off = muted (ALSA's convention), mute the SRC4392's port A output
- * and its transmitter.
+ * and its transmitter. They act at once and whatever the capture path. The
+ * SRC's soft mute is a separate control, see below.
+ *
+ * SRC processing (firmware 13 or later): "AES x SRC Capture Volume", "AES x SRC
+ * Capture Switch" (soft mute, off = muted), "AES x De-Emphasis", "AES x SRC Word
+ * Length" and "AES x SRC Filter Delay" set the functions of the sample rate
+ * converter. They only act while "AES x Capture Path" is SRC: the others ask
+ * for the unprocessed input, so they are neutral then, bypassed or not. The controls keep their settings meanwhile. "AES x SRC
+ * Input Rate" (read-only) is the input's rate in Hz as the converter measures
+ * it, 0 without a signal.
  *
  * Optional GPIOs: reset-gpios is the control processor's reset (GPIO12 on
  * the Pi, active low), released at probe; while the driver holds it, ISP
@@ -104,6 +114,7 @@
 #include <sound/pcm.h>
 #include <sound/pcm_params.h>
 #include <sound/soc.h>
+#include <sound/tlv.h>
 
 /* Board control registers (I2C 0x74) */
 #define CTL_VERSION		0x01
@@ -132,6 +143,13 @@
 #define MUTE_IN			0x01	/* port A output, what the host captures */
 #define MUTE_OUT		0x02	/* transmitted audio data */
 #define CTL_MUTE_VERSION	12
+#define CTL_CH_SRC		0x22	/* SRC processing (firmware 13), 4 bytes: */
+#define SRCSET_AUTODEM		0x20	/* byte 0: automatic de-emphasis */
+#define SRCSET_DEM_SHIFT	3	/* byte 0: manual de-emphasis: off, 48, 44.1, 32 kHz */
+					/* byte 0 bits 1..0: samples pre-buffered: 64, 32, 16, 8 */
+#define SRCSET_MUTE		0x80	/* byte 1: soft mute; bits 1..0: word length */
+					/* bytes 2, 3: attenuation, 0.5 dB */
+#define CTL_SRC_VERSION		13
 #define MODE_EXTLOOP		0x06	/* source of the transmitted signal, 2 bits */
 #define MODE_EXTLOOP_SHIFT	1
 #define MODE_INTLOOP		0x08	/* port A outputs its own input */
@@ -142,6 +160,7 @@
 #define SRC_ADDR(n)		(0x70 + (n))	/* SRC4392 register access through the controller */
 #define SRC_PAGE		0x7f	/* page select: 0 control, 1 receive C/U, 2 transmit C/U */
 #define SRC_INC			0x80	/* auto increment of the register address */
+#define SRC_RATIO		0x32	/* 2 bytes: input to output rate, 5.11 bits, MSB first */
 #define SRC_RXSTAT1		0x13	/* bits 1..0 RXCKR: 1, 2, 3 = PLL2 output 128, 256, 512 fs */
 
 /* CS2000 registers (I2C 0x4f) */
@@ -201,14 +220,26 @@ static const unsigned int aes42hat_nominal_rates[] = {
 #define AES42HAT_PHASE_WRAP	(192 * 65536)	/* the phase wraps at +/- half a block */
 #define AES42HAT_RX_POLL_MS	50
 
+/* "Capture Path": SRC always, bypass while frequency locked, bypass always */
+enum aes42hat_path { PATH_SRC, PATH_AUTO, PATH_TRANSPARENT };
+
 struct aes42hat_rx {
-	bool auto_path;			/* "Capture Path" Auto: bypass while frequency locked */
+	enum aes42hat_path path;
 	bool freq_lock;
 	bool bypass;			/* bypass requested from the controller */
 	unsigned int good;		/* successive windows meeting the criteria */
 	s32 prev_phase;			/* phase of the previous window, if valid */
 	bool prev_valid;
 	struct snd_kcontrol *kc_lock, *kc_bypass;	/* for change notifications */
+};
+
+#define AES42HAT_VOL_MAX	255	/* 0 dB; 0.5 dB steps */
+
+/* Settings of the SRC's processing, as the controls show them */
+struct aes42hat_srcset {
+	u8 vol[2];			/* left, right */
+	u8 deemph, wordlen, delay;	/* enum items */
+	u8 mute;			/* soft mute, 0 or 1 */
 };
 
 struct aes42hat {
@@ -229,6 +260,8 @@ struct aes42hat {
 	int streams;			/* open substreams */
 	bool has_rxpath;		/* firmware with the receive path register */
 	bool has_mute;			/* firmware with the mute register */
+	bool has_src;			/* firmware with the SRC processing registers */
+	struct aes42hat_srcset srcset[AES42HAT_CHANNELS];
 	struct aes42hat_rx rx[AES42HAT_CHANNELS];
 	u8 meas_count;			/* measurement count last evaluated */
 	bool meas_seen;
@@ -325,22 +358,30 @@ static int ctl_channel_receiving(struct aes42hat *hat, int channel)
 	return !(buf[0] == 0 && buf[1] == 0 && buf[2] == 0 && buf[3] == 0x80);
 }
 
+/* Page 0 registers of the SRC4392, from the controller's image. */
+static int src_reg_read(struct aes42hat *hat, int channel, u8 reg, u8 *buf, int n)
+{
+	u8 page[2] = { SRC_PAGE, 0 }, start = SRC_INC | reg;
+	struct i2c_msg msgs[] = {	/* one transfer, see src_cs_read() */
+		{ .addr = SRC_ADDR(channel), .len = sizeof(page), .buf = page },
+		{ .addr = SRC_ADDR(channel), .len = 1, .buf = &start },
+		{ .addr = SRC_ADDR(channel), .flags = I2C_M_RD, .len = n, .buf = buf },
+	};
+	int ret = i2c_transfer(hat->ctl->adapter, msgs, ARRAY_SIZE(msgs));
+
+	if (ret < 0)
+		return ret;
+	return ret == ARRAY_SIZE(msgs) ? 0 : -EIO;
+}
+
 /* RXCKR of the channel's receiver: PLL2 output in multiples of the received rate. */
 static int src_rxckr_mult(struct aes42hat *hat, int channel)
 {
-	u8 page[2] = { SRC_PAGE, 0 }, reg = SRC_RXSTAT1, val;
-	struct i2c_msg msgs[] = {	/* one transfer, see src_cs_read() */
-		{ .addr = SRC_ADDR(channel), .len = sizeof(page), .buf = page },
-		{ .addr = SRC_ADDR(channel), .len = 1, .buf = &reg },
-		{ .addr = SRC_ADDR(channel), .flags = I2C_M_RD, .len = 1, .buf = &val },
-	};
-	int ret;
+	u8 val;
+	int ret = src_reg_read(hat, channel, SRC_RXSTAT1, &val, 1);
 
-	ret = i2c_transfer(hat->ctl->adapter, msgs, ARRAY_SIZE(msgs));
-	if (ret < 0)
+	if (ret)
 		return ret;
-	if (ret != ARRAY_SIZE(msgs))
-		return -EIO;
 	switch (val & 0x03) {	/* data sheet, register 0x13 */
 	case 1: return 128;
 	case 2: return 256;
@@ -1434,6 +1475,12 @@ static int aes42hat_rx_same_rate(struct aes42hat *hat, int ch, s16 dev)
 	return mult < 0 ? mult : mult == rate_mult(hat->rate);
 }
 
+/* Whether the capture path chosen bypasses the SRC at the moment */
+static bool aes42hat_want_bypass(const struct aes42hat_rx *r)
+{
+	return r->path == PATH_TRANSPARENT || (r->path == PATH_AUTO && r->freq_lock);
+}
+
 /*
  * Evaluate a new measurement window of a channel (hat->lock held). Returns a
  * mask of the controls to notify: 1 frequency lock, 2 bypass.
@@ -1503,7 +1550,7 @@ static int aes42hat_rx_eval(struct aes42hat *hat, int ch)
 					     'A' + ch, why);
 	}
 
-	want = r->auto_path && r->freq_lock;
+	want = aes42hat_want_bypass(r);
 	/* also corrects the controller's state, e.g. after it was reset */
 	if (want != r->bypass || want != !!(path & RXPATH_BYPASS)) {
 		ret = i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(ch) + CTL_CH_RXPATH,
@@ -1542,7 +1589,29 @@ static void aes42hat_rx_work(struct work_struct *work)
 	schedule_delayed_work(&hat->rx_work, msecs_to_jiffies(AES42HAT_RX_POLL_MS));
 }
 
-static const char * const aes42hat_path_texts[] = { "SRC", "Auto" };
+/*
+ * Write a channel's SRC processing to the controller (hat->lock held):
+ * neutral unless the capture path is SRC.
+ */
+static int srcset_apply(struct aes42hat *hat, int ch)
+{
+	static const u8 dem[] = { 0, SRCSET_AUTODEM, 3 << SRCSET_DEM_SHIFT, 2 << SRCSET_DEM_SHIFT,
+				  1 << SRCSET_DEM_SHIFT };	/* as aes42hat_deemph_texts */
+	const struct aes42hat_srcset *s = &hat->srcset[ch];
+	u8 buf[4] = { 0 };
+
+	if (!hat->has_src)
+		return 0;
+	if (hat->rx[ch].path == PATH_SRC) {
+		buf[0] = dem[s->deemph] | s->delay;
+		buf[1] = s->wordlen | (s->mute ? SRCSET_MUTE : 0);
+		buf[2] = AES42HAT_VOL_MAX - s->vol[0];
+		buf[3] = AES42HAT_VOL_MAX - s->vol[1];
+	}
+	return i2c_smbus_write_i2c_block_data(hat->ctl, CTL_CHANNEL(ch) + CTL_CH_SRC, sizeof(buf), buf);
+}
+
+static const char * const aes42hat_path_texts[] = { "SRC", "Auto", "Transparent" };
 
 static int aes42hat_path_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
 {
@@ -1551,7 +1620,7 @@ static int aes42hat_path_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem
 
 static int aes42hat_path_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
-	uc->value.enumerated.item[0] = kctl_hat(kcontrol)->rx[PV_CH(kcontrol->private_value)].auto_path;
+	uc->value.enumerated.item[0] = kctl_hat(kcontrol)->rx[PV_CH(kcontrol->private_value)].path;
 	return 0;
 }
 
@@ -1560,23 +1629,28 @@ static int aes42hat_path_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
 	struct aes42hat *hat = kctl_hat(kcontrol);
 	int ch = PV_CH(kcontrol->private_value), ret = 0;
 	struct aes42hat_rx *r = &hat->rx[ch];
-	bool on = uc->value.enumerated.item[0] == 1, off_now = false;
+	unsigned int path = uc->value.enumerated.item[0];
+	bool want, notify = false;
 
-	if (uc->value.enumerated.item[0] >= ARRAY_SIZE(aes42hat_path_texts))
+	if (path >= ARRAY_SIZE(aes42hat_path_texts))
 		return -EINVAL;
 	mutex_lock(&hat->lock);
-	if (on != r->auto_path) {
-		r->auto_path = on;
+	if (path != r->path) {
+		r->path = path;
 		ret = 1;
-		/* back to the SRC at once; Auto takes effect with the next window */
-		if (!on && r->bypass &&
-		    !i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(ch) + CTL_CH_RXPATH, 0)) {
-			r->bypass = false;
-			off_now = true;
+		/* at once; if it fails, the next window tries again */
+		want = aes42hat_want_bypass(r);
+		if (want != r->bypass &&
+		    !i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(ch) + CTL_CH_RXPATH,
+					       want ? RXPATH_BYPASS : 0)) {
+			r->bypass = want;
+			notify = true;
 		}
+		if (srcset_apply(hat, ch))
+			dev_warn(&hat->ctl->dev, "AES %c: setting the SRC failed\n", 'A' + ch);
 	}
 	mutex_unlock(&hat->lock);
-	if (off_now)
+	if (notify)
 		snd_ctl_notify(hat->card, SNDRV_CTL_EVENT_MASK_VALUE, &r->kc_bypass->id);
 	return ret;
 }
@@ -1661,9 +1735,199 @@ static const struct snd_kcontrol_new aes42hat_mute_controls[] = {
 	AES42HAT_MUTE_CONTROLS(3, "D"),
 };
 
+/*
+ * Take over new settings of a channel's SRC processing (hat->lock held).
+ * Returns 1 if they differ, 0 if not, or an error, with the old ones kept.
+ */
+static int srcset_change(struct aes42hat *hat, int ch, const struct aes42hat_srcset *new)
+{
+	struct aes42hat_srcset old = hat->srcset[ch];
+	int ret;
+
+	if (!memcmp(&old, new, sizeof(old)))	/* only u8, no padding */
+		return 0;
+	hat->srcset[ch] = *new;
+	ret = srcset_apply(hat, ch);
+	if (ret)
+		hat->srcset[ch] = old;
+	return ret ? ret : 1;
+}
+
+static int aes42hat_volume_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = 2;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = AES42HAT_VOL_MAX;
+	return 0;
+}
+
+static int aes42hat_volume_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	const struct aes42hat_srcset *s = &kctl_hat(kcontrol)->srcset[PV_CH(kcontrol->private_value)];
+
+	uc->value.integer.value[0] = s->vol[0];
+	uc->value.integer.value[1] = s->vol[1];
+	return 0;
+}
+
+static int aes42hat_volume_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	int ch = PV_CH(kcontrol->private_value), ret;
+	struct aes42hat_srcset s;
+	long l = uc->value.integer.value[0], r = uc->value.integer.value[1];
+
+	if (l < 0 || l > AES42HAT_VOL_MAX || r < 0 || r > AES42HAT_VOL_MAX)
+		return -EINVAL;
+	mutex_lock(&hat->lock);
+	s = hat->srcset[ch];
+	s.vol[0] = l;
+	s.vol[1] = r;
+	ret = srcset_change(hat, ch, &s);
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+/* "AES x SRC Capture Switch": on = not muted */
+static int aes42hat_softmute_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	uc->value.integer.value[0] = !kctl_hat(kcontrol)->srcset[PV_CH(kcontrol->private_value)].mute;
+	return 0;
+}
+
+static int aes42hat_softmute_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	int ch = PV_CH(kcontrol->private_value), ret;
+	struct aes42hat_srcset s;
+
+	mutex_lock(&hat->lock);
+	s = hat->srcset[ch];
+	s.mute = !uc->value.integer.value[0];
+	ret = srcset_change(hat, ch, &s);
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+static const char * const aes42hat_deemph_texts[] = {
+	"Off", "Automatic", "32 kHz", "44.1 kHz", "48 kHz",
+};
+static const char * const aes42hat_wordlen_texts[] = { "24 bit", "20 bit", "18 bit", "16 bit" };
+static const char * const aes42hat_delay_texts[] = {
+	"64 samples", "32 samples", "16 samples", "8 samples",
+};
+
+enum { SRCSET_DEEMPH, SRCSET_WORDLEN, SRCSET_DELAY };
+
+static const struct {
+	const char * const *texts;
+	unsigned int n;
+} aes42hat_srcset_enums[] = {
+	[SRCSET_DEEMPH] = { aes42hat_deemph_texts, ARRAY_SIZE(aes42hat_deemph_texts) },
+	[SRCSET_WORDLEN] = { aes42hat_wordlen_texts, ARRAY_SIZE(aes42hat_wordlen_texts) },
+	[SRCSET_DELAY] = { aes42hat_delay_texts, ARRAY_SIZE(aes42hat_delay_texts) },
+};
+
+static u8 *srcset_field(struct aes42hat_srcset *s, int kind)
+{
+	return kind == SRCSET_DEEMPH ? &s->deemph : kind == SRCSET_WORDLEN ? &s->wordlen : &s->delay;
+}
+
+static int aes42hat_srcset_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	int kind = PV_X(kcontrol->private_value);
+
+	return snd_ctl_enum_info(uinfo, 1, aes42hat_srcset_enums[kind].n, aes42hat_srcset_enums[kind].texts);
+}
+
+static int aes42hat_srcset_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	unsigned long pv = kcontrol->private_value;
+
+	uc->value.enumerated.item[0] = *srcset_field(&kctl_hat(kcontrol)->srcset[PV_CH(pv)], PV_X(pv));
+	return 0;
+}
+
+static int aes42hat_srcset_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	unsigned long pv = kcontrol->private_value;
+	unsigned int item = uc->value.enumerated.item[0];
+	struct aes42hat_srcset s;
+	int ret;
+
+	if (item >= aes42hat_srcset_enums[PV_X(pv)].n)
+		return -EINVAL;
+	mutex_lock(&hat->lock);
+	s = hat->srcset[PV_CH(pv)];
+	*srcset_field(&s, PV_X(pv)) = item;
+	ret = srcset_change(hat, PV_CH(pv), &s);
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+static int aes42hat_inrate_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	uinfo->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
+	uinfo->count = 1;
+	uinfo->value.integer.min = 0;
+	uinfo->value.integer.max = 32 * AES42HAT_RATE_MAX;
+	return 0;
+}
+
+static int aes42hat_inrate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	int ch = PV_CH(kcontrol->private_value), ret;
+	u8 buf[2];
+
+	ret = ctl_channel_receiving(hat, ch);	/* else the ratio isn't updated */
+	if (ret < 0)
+		return ret;
+	uc->value.integer.value[0] = 0;
+	if (!ret)
+		return 0;
+	ret = src_reg_read(hat, ch, SRC_RATIO, buf, sizeof(buf));
+	if (ret)
+		return ret;
+	uc->value.integer.value[0] = DIV_ROUND_CLOSEST_ULL((u64)get_unaligned_be16(buf) * hat->rate, 2048);
+	return 0;
+}
+
+static const DECLARE_TLV_DB_SCALE(aes42hat_volume_tlv, -12750, 50, 0);
+
+#define AES42HAT_SRCSET_ENUM(ch, letter, text, kind)					\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " " text,		\
+	  .info = aes42hat_srcset_info, .get = aes42hat_srcset_get,			\
+	  .put = aes42hat_srcset_put, .private_value = CH_PV(ch, kind) }
+
+#define AES42HAT_SRC_CONTROLS(ch, letter)						\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " SRC Capture Volume", \
+	  .access = SNDRV_CTL_ELEM_ACCESS_READWRITE | SNDRV_CTL_ELEM_ACCESS_TLV_READ,	\
+	  .info = aes42hat_volume_info, .get = aes42hat_volume_get,			\
+	  .put = aes42hat_volume_put, .tlv.p = aes42hat_volume_tlv,			\
+	  .private_value = CH_PV(ch, 0) },						\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " SRC Capture Switch", \
+	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_softmute_get,		\
+	  .put = aes42hat_softmute_put, .private_value = CH_PV(ch, 0) },		\
+	AES42HAT_SRCSET_ENUM(ch, letter, "De-Emphasis", SRCSET_DEEMPH),			\
+	AES42HAT_SRCSET_ENUM(ch, letter, "SRC Word Length", SRCSET_WORDLEN),		\
+	AES42HAT_SRCSET_ENUM(ch, letter, "SRC Filter Delay", SRCSET_DELAY),		\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " SRC Input Rate",	\
+	  .access = RO_VOLATILE, .info = aes42hat_inrate_info,				\
+	  .get = aes42hat_inrate_get, .private_value = CH_PV(ch, 0) }
+
+static const struct snd_kcontrol_new aes42hat_src_controls[] = {
+	AES42HAT_SRC_CONTROLS(0, "A"),
+	AES42HAT_SRC_CONTROLS(1, "B"),
+	AES42HAT_SRC_CONTROLS(2, "C"),
+	AES42HAT_SRC_CONTROLS(3, "D"),
+};
+
 /* Component probe: add the IEC958 controls straight to the card (private
  * data = component, like the component controls), with firmware 12 the
- * mutes, and with firmware 6 the
+ * mutes, with firmware 13 the SRC's processing, and with firmware 6 the
  * receive path controls, whose pointers the notifications need; then start
  * the SRC bypass policy. */
 static int aes42hat_component_probe(struct snd_soc_component *component)
@@ -1685,6 +1949,11 @@ static int aes42hat_component_probe(struct snd_soc_component *component)
 	}
 	for (i = 0; hat->has_mute && i < ARRAY_SIZE(aes42hat_mute_controls); i++) {
 		ret = snd_ctl_add(card, snd_ctl_new1(&aes42hat_mute_controls[i], component));
+		if (ret)
+			return ret;
+	}
+	for (i = 0; hat->has_src && i < ARRAY_SIZE(aes42hat_src_controls); i++) {
+		ret = snd_ctl_add(card, snd_ctl_new1(&aes42hat_src_controls[i], component));
 		if (ret)
 			return ret;
 	}
@@ -1712,6 +1981,7 @@ static int aes42hat_component_probe(struct snd_soc_component *component)
 		hat->rx[i].freq_lock = false;
 		hat->rx[i].good = 0;
 		hat->rx[i].prev_valid = false;
+		srcset_apply(hat, i);
 	}
 	hat->meas_seen = false;
 	mutex_unlock(&hat->lock);
@@ -1941,6 +2211,7 @@ static int aes42hat_probe(struct i2c_client *client)
 	dev_info(dev, "control processor firmware version %d\n", ret);
 	hat->has_rxpath = ret >= CTL_RXPATH_VERSION;
 	hat->has_mute = ret >= CTL_MUTE_VERSION;
+	hat->has_src = ret >= CTL_SRC_VERSION;
 	INIT_DELAYED_WORK(&hat->rx_work, aes42hat_rx_work);
 
 	hat->cs2000 = devm_i2c_new_dummy_device(dev, client->adapter, CS2000_ADDR);
@@ -1952,6 +2223,8 @@ static int aes42hat_probe(struct i2c_client *client)
 
 	for (i = 0; i < AES42HAT_CHANNELS; i++)
 		hat->remote_done[i] = jiffies;
+	for (i = 0; i < AES42HAT_CHANNELS; i++)
+		memset(hat->srcset[i].vol, AES42HAT_VOL_MAX, sizeof(hat->srcset[i].vol));
 
 	/* Transmitted channel status: professional baseline, written with the
 	 * initial clock setup; zero again at unbind */

@@ -65,6 +65,13 @@ void BoardControl::deselect() {
         if (muteDirty_ & 1u << i)
             chans_[i].setMute(mute_[i] & MUTE_IN, mute_[i] & MUTE_OUT);
     muteDirty_ = 0;
+    for (unsigned i = 0; i < channels && i < chans_.size(); ++i)
+        if (srcSetDirty_ & 1u << i) {
+            uint8_t const *r = srcSet_[i];
+            chans_[i].setSrc({ .ctrl = r[0], .owl = uint8_t(r[1] & SRC_OWL), .att = { r[2], r[3] },
+                               .mute = bool(r[1] & SRC_MUTE) });
+        }
+    srcSetDirty_ = 0;
     for (unsigned i = 0; i < channels && i < chans_.size(); ++i) {
         if (newMode_[i] == mode_[i])
             continue;
@@ -174,6 +181,8 @@ uint8_t BoardControl::readChannel(unsigned ch, unsigned off) {
     }
     case MUTE:
         return mute_[ch];
+    case SRCSET ... SRCSET + srcSetSize - 1:
+        return srcSet_[ch][off - SRCSET];
     default:
         return 0;
     }
@@ -246,6 +255,10 @@ void BoardControl::writeChannel(unsigned ch, unsigned off, uint8_t val) {
     case MUTE:
         mute_[ch] = val & (MUTE_IN | MUTE_OUT);
         muteDirty_ |= 1u << ch;
+        break;
+    case SRCSET ... SRCSET + srcSetSize - 1:
+        srcSet_[ch][off - SRCSET] = off == SRCSET ? val & Channel::srcCtrlMask : off == SRCSET + 1 ? val & (SRC_OWL | SRC_MUTE) : val;
+        srcSetDirty_ |= 1u << ch;
         break;
     default:
         break;
@@ -349,6 +362,8 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , rxPath_{}
     , rxPathDirty_{0}
     , mute_{}
+    , srcSet_{}
+    , srcSetDirty_{0}
     , muteDirty_{0}
     , rxLock_{}
     , chans_{chans}

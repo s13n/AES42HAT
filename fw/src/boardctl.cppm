@@ -94,12 +94,18 @@ import rclkmeter;
  * - 0x21 Mute: bit 0 INPUT, port A output (what the Pi receives), bit 1
  *   OUTPUT, transmitted audio data (Channel::setMute); takes effect at the
  *   end of the transfer.
+ * - 0x22..0x25 Processing by the SRC (Channel::setSrc): 0x22 as register
+ *   0x2E, i.e. bit 5 AUTODEM, bits 4..3 DEM, bits 1..0 IGRP (bit 2, DDN, reads
+ *   as 0); 0x23 bits 1..0 output word length (24, 20, 18, 16 bits), bit 7
+ *   soft mute; 0x24,
+ *   0x25 attenuation left and right in units of 0.5 dB. They take effect
+ *   together at the end of the transfer.
  * 0x04..0x0F of all channels are latched at the start of a read transfer.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback, public PhaseMeter::Listener {
 public:
     static constexpr uint8_t address = 0x74;
-    static constexpr uint8_t firmwareVersion = 0x0C;
+    static constexpr uint8_t firmwareVersion = 0x0D;
 
     static constexpr uint32_t mclkDefault = 24576000;   //!< Hz, as in the SRC4392 initialization
     static constexpr uint32_t mclkMin = 10000000;       //!< Hz
@@ -138,6 +144,13 @@ public:
         PLLPAR = 0x10,      //!< PLL parameters, 12 bytes
         RXPATH = 0x20,      //!< Receive path: SRC bypass, receiver lock
         MUTE = 0x21,        //!< Mute of the input and the output
+        SRCSET = 0x22,      //!< Processing by the SRC, 4 bytes
+    };
+
+    /** Bits of the second SRC processing register. */
+    enum SrcOutBits : uint8_t {
+        SRC_OWL = 0x03,     //!< Output word length
+        SRC_MUTE = 0x80,    //!< Soft mute of the SRC's output
     };
 
     /** Bits of the mute register. */
@@ -213,6 +226,9 @@ private:
     uint8_t rxPath_[channels];  //!< Receive path registers as written (BYPASS)
     uint8_t rxPathDirty_;       //!< Channels whose receive path was written in this transfer (bit mask)
     uint8_t mute_[channels];    //!< Mute registers as written
+    static constexpr unsigned srcSetSize = 4;
+    uint8_t srcSet_[channels][srcSetSize];  //!< SRC processing registers as written
+    uint8_t srcSetDirty_;       //!< Channels whose SRC processing was written in this transfer (bit mask)
     uint8_t muteDirty_;         //!< Channels whose mute was written in this transfer (bit mask)
     bool volatile rxLock_[channels];    //!< Receiver lock, as of the latest measurement
     std::span<Channel> chans_;

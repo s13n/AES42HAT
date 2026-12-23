@@ -69,13 +69,19 @@ double, quad speed); capture and playback always run at the same rate.
 | `AES x Remote Command` | sends up to 4 AES42 remote commands once: 8 bytes, pairs of command and data byte (AES42 annex A), unused pairs `0xff 0xff`; needs phantom power and `Mode 2`. Write only, so `alsactl` doesn't save and repeat them |
 | `AES x Transmit Source` | what the output of channel x sends: `Playback` (default), or its own input as external loopback, taken at the `SRC Output`, the `Receiver Output` (clean only if the input is synchronous) or the `Line Input` (the received signal passed on as it is, with its own clock and channel status) |
 | `AES x Internal Loopback Switch` | channel x captures its own playback signal instead of the input (default off); takes precedence over `AES x Capture Path` |
-| `AES x Capture Switch` | off mutes the input: channel x records silence, also with the internal loopback (firmware 12) |
+| `AES x Capture Switch` | off mutes the input: channel x records silence at once, whatever the capture path, also with the internal loopback (firmware 12) |
 | `AES x Playback Switch` | off mutes the output: silence is transmitted, channel status and user data go on; no effect while `AES x Transmit Source` is `Line Input` (firmware 12) |
 | `Console Channel` | `Off`, `AES A`..`AES D`: the microphone whose console (SCHOEPS console mode) is on the UART (`/dev/ttyAMA0`); `Off` ends console mode |
 | `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D, see "Transmitted channel status" |
 | `IEC958 Right Capture Default` / `IEC958 Right Playback Default`, index 0..3 | the same for the right subchannel |
 | `IEC958 Subchannel Link Playback Switch`, index 0..3 | transmit the same channel status on both subchannels (default on) |
-| `AES x Capture Path` | `SRC` (default): the input always through the SRC4392's sample rate converter; `Auto`: directly from the receiver while the input is synchronous (firmware 6) |
+| `AES x Capture Path` | `SRC` (default): the input always through the SRC4392's sample rate converter; `Auto`: directly from the receiver while the input is synchronous; `Transparent`: always directly from the receiver, with slips while the input isn't synchronous (firmware 6) |
+| `AES x SRC Capture Volume` | output level of the sample rate converter, left and right, 0..255 = -127.5..0 dB (firmware 13); see "SRC processing" |
+| `AES x SRC Capture Switch` | off mutes the output of the sample rate converter softly: the level ramps down to silence, and back up to the volume set (firmware 13) |
+| `AES x De-Emphasis` | of 50/15 µs pre-emphasis: `Off`, `Automatic` (by the received channel status), or fixed for an input at `32 kHz`, `44.1 kHz` or `48 kHz` |
+| `AES x SRC Word Length` | output word length of the converter, `24 bit` .. `16 bit`, dithered |
+| `AES x SRC Filter Delay` | samples pre-buffered by the converter, `64 samples` .. `8 samples` |
+| `AES x SRC Input Rate` | rate of the input in Hz as the converter measures it, in steps of 1/2048 of `Sample Rate`; 0: no signal (read only) |
 | `AES x Frequency Lock` | the input is synchronous to the local clock (read only, change notification) |
 | `AES x SRC Bypass` | the SRC is bypassed (read only, change notification) |
 
@@ -160,7 +166,7 @@ mode, 24 bits), `alsactl -f FILE restore AES42HAT`, `sudo alsactl store`.
 A synchronous input doesn't need the sample rate converter, and is better
 off without: the SRC isn't bit-transparent and adds its group delay. With
 `AES x Capture Path` = `Auto`, the driver bypasses it while the channel has
-frequency lock:
+frequency lock (`Transparent` bypasses it always, see below):
 
 - the receiver is locked,
 - the input has the card's sampling rate: the deviation is within its range
@@ -189,6 +195,37 @@ Tested with a CMD 42 in mode 2 at 48 kHz: frequency lock and bypass about
 8 s after switching on the microphone's synchronization, then stable, with
 one switch only; the bypassed signal is bit-clean (test signal within the
 microphone's dither).
+
+`Capture Path` = `Transparent` bypasses the SRC whatever the state of the
+input, so the samples are never altered and the delay never changes. Whether the
+input is synchronous is then up to the user: if it isn't, samples slip, i.e.
+some are repeated or lost. `AES x Frequency Lock` still shows the state, and its
+loss is logged. Measured with an input 15.6 ppm slow at 48 kHz: a slip of one
+sample every 1.33 s, as expected from the rates, each with several disturbed
+samples within about 2 ms. Inputs that never had a signal recorded digital
+silence; the loss of a signal while recording wasn't tested.
+
+## SRC processing
+
+The sample rate converter also offers volume, soft mute, de-emphasis, word length reduction
+and a choice of filter delay. They are part of the converter and gone when it is
+bypassed. `AES x Capture Path` = `Auto` and `Transparent` ask for the unprocessed
+input, so the driver keeps them neutral then (0 dB, not muted, no de-emphasis, 24 bit, 64 samples), whether
+the converter is bypassed at the moment or not. The controls keep their
+settings, can still be changed, and take effect with `Capture Path` = `SRC`. So
+changing from `SRC` to another path can make the recording louder at once, and ends
+the soft mute. `AES x Capture Switch` is a different mute, after the path selection:
+it acts without a ramp, and in every path. With
+`Transmit Source` = `SRC Output`, the processing also applies to the output; with
+the internal loopback, the recording doesn't pass the converter.
+
+Measured at 48 kHz with a 10 kHz tone (2026-12-23): the soft mute fades from -12
+dBFS to digital silence in about 43 ms, and back as fast; the volume is exact to
+0.001 dB. `De-Emphasis` = `Automatic` works with the professional and the consumer
+format. It needs both 50/15 µs emphasis and the sampling rate (32, 44.1 or 48
+kHz) indicated in the channel status: with the rate "not indicated", it does
+nothing, and the fixed settings are the way out. A rate marked as x 1/1.001 (byte 4)
+is recognized, too.
 
 ## Clock sources
 

@@ -231,7 +231,9 @@ and U data is read in a single I2C transaction.
 The implementation is in module `srcbus`, used by `Channel` and `Clkmgr`.
 
 Each receive sequence starts by reading the receiver status registers
-0x13..0x15. This also clears the receive interrupt (RBTI, configured level
+0x13..0x15, then the SRC's ratio 0x32..0x33 (input to output rate, 5.11 bits,
+firmware 13); the host reads both through the register passthrough. The former
+also clears the receive interrupt (RBTI, configured level
 active): the INT pin is released, so the level sensitive pin interrupt, which is
 disabled while the sequence runs and re-enabled at its completion, fires once per
 block (verified on the target: 250 receive sequences per second at 48 kHz).
@@ -1290,7 +1292,8 @@ Two kinds of lock are told apart:
 
 The firmware provides the mechanism only: it switches AOUTS as BYPASS says,
 whatever the state of the input, and reports the measurements. The decision
-when to bypass the SRC is the host's. The intended policy (Linux driver):
+when to bypass the SRC is the host's. The intended policy (Linux driver, `Capture
+Path` = `Auto`; `SRC` and `Transparent` clear or set BYPASS permanently):
 
 - Frequency lock when RXLOCK is set, the input has the local sampling rate
   (the deviation is valid and not at its limits, and RXCKR in register 0x13
@@ -1407,6 +1410,13 @@ Registers of a channel block, by offset from its start:
 | 0x1A..0x1B | PLL target phase, signed, in units of 1/65536 period (default 0) |
 | 0x20 | Receive path: bit 0 BYPASS (1: port A takes the receiver (DIR) output instead of the SRC output); read-only: bit 6 RXLOCK (receiver lock), bit 7 bypass in effect (BYPASS, controller in control, no internal loopback); takes effect at the end of the transfer; reading it clears RXLOCK_CHANGED of the channel; see "Receive path and SRC bypass" |
 | 0x21 | Mute (firmware 12): bit 0 INPUT, port A output (AMUTE, 0x03 bit 6), i.e. what the Pi receives, whatever its source; bit 1 OUTPUT, the transmitted audio data (TXMUTE, 0x08 bit 1), while channel status and user data go on; no effect with EXTLOOP = 3, which bypasses the transmitter. Both mute at once, without a ramp; not under host control (PASSTHRU); takes effect at the end of the transfer; reset value 0 |
+| 0x22 | SRC processing (firmware 13), as register 0x2E: bit 5 AUTODEM (de-emphasis by the received channel status), bits 4..3 DEM (de-emphasis off, 48, 44.1, 32 kHz), bits 1..0 IGRP (64, 32, 16, 8 samples pre-buffered). DDN (bit 2) can't be set, as it causes aliasing unless the output rate is higher than the input rate |
+| 0x23 | SRC output: bits 1..0 word length (0x2F bits 7..6): 0..3 = 24, 20, 18, 16 bits, dithered; bit 7 soft mute (0x2D bit 4), which ramps the attenuation down to silence and back. It is independent of the mute at 0x21 |
+| 0x24, 0x25 | SRC output attenuation left and right (0x30, 0x31) in units of 0.5 dB |
+
+0x22..0x25 take effect together at the end of the transfer; reset value 0. They
+act on the output of the SRC, i.e. not on port A with the SRC bypassed or with
+internal loopback, but also on the transmitted signal with EXTLOOP = 1.
 
 The PLL parameters of a channel (0x10..0x1B) take effect at the end of the
 transfer.

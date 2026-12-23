@@ -73,6 +73,11 @@ CH_RXPATH = 0x20        # receive path: bit 0 BYPASS, bit 6 RXLOCK, bit 7 bypass
 CH_MUTE = 0x21          # bit 0 input (port A output), bit 1 output (transmitter) (firmware 12)
 MUTES = {"in": 0x01, "out": 0x02}
 
+CH_SRC = 0x22           # SRC processing: ctrl (as register 0x2E), word length and soft mute (bit 7), attenuation L, R (firmware 13)
+SRC_DEEMPH = {"off": 0x00, "auto": 0x20, "48": 0x08, "44.1": 0x10, "32": 0x18}
+SRC_DELAY = [64, 32, 16, 8]
+SRC_BITS = [24, 20, 18, 16]
+
 
 def chreg(ch, off):
     """Board control register address of offset off in the block of channel ch."""
@@ -412,6 +417,49 @@ def cmd_mute(hat, args):
         return
     for c, d in res.items():
         print(f"{c}: " + " ".join(f"{k}={'on' if v else 'off'}" for k, v in d.items()))
+
+
+def cmd_src(hat, args):
+    chans = parse_channels(args.channel)
+    res = {}
+    for ch in chans:
+        r = list(hat.board_read(chreg(ch, CH_SRC), 4))
+        for item in args.items:
+            k, _, v = item.partition("=")
+            try:
+                if k == "deemph":
+                    r[0] = r[0] & 0x03 | SRC_DEEMPH[v]
+                elif k == "delay":
+                    r[0] = r[0] & 0x38 | SRC_DELAY.index(int(v))
+                elif k == "bits":
+                    r[1] = r[1] & 0x80 | SRC_BITS.index(int(v))
+                elif k == "mute":
+                    r[1] = r[1] & 0x03 | (0x80 if parse_bool(v) else 0)
+                elif k == "vol":
+                    att = [round(-2 * float(x)) for x in v.split(",")]
+                    r[2:] = (att * 2)[:2]
+                    if not all(0 <= a <= 255 for a in r[2:]):
+                        raise ValueError
+                else:
+                    raise KeyError
+            except (KeyError, ValueError):
+                raise Error(f"invalid setting {item!r}")
+        if args.items:
+            hat.board_write(chreg(ch, CH_SRC), *r)
+            r = list(hat.board_read(chreg(ch, CH_SRC), 4))
+        ratio = hat.src_read(ch, 0x32, 2, 0)
+        res[CHANNELS[ch]] = {"deemph": next((k for k, x in SRC_DEEMPH.items() if x == r[0] & 0x38), "auto"),
+                             "delay": SRC_DELAY[r[0] & 3], "bits": SRC_BITS[r[1] & 3],
+                             "vol": [-r[2] / 2, -r[3] / 2], "mute": bool(r[1] & 0x80), "ratio": (ratio[0] << 8 | ratio[1]) / 2048}
+    if args.items and not args.verbose:
+        return
+    if args.json:
+        print(json.dumps(res))
+        return
+    for c, d in res.items():
+        print(f"{c}: deemph={d['deemph']} delay={d['delay']} bits={d['bits']} "
+              f"vol={d['vol'][0]:g},{d['vol'][1]:g} dB "
+              f"mute={'on' if d['mute'] else 'off'}  input/output rate {d['ratio']:.4f}")
 
 
 def cmd_mode(hat, args):
@@ -1341,6 +1389,15 @@ def main(argv=None):
     s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
     s.add_argument("items", nargs="*", metavar="NAME=on|off", help="in, out")
     s.set_defaults(func=cmd_mute)
+
+    s = sub.add_parser("src", help="show or set the processing by the SRC (firmware 13)",
+                       usage="%(prog)s [CH] [deemph=off|auto|32|44.1|48] [delay=64|32|16|8] [bits=24|20|18|16] [vol=DB[,DB]] [mute=on|off]",
+                       description="Acts on the output of the SRC, i.e. not with the SRC bypassed. mute is the SRC's soft mute, "
+                       "unlike the command mute. Also shows "
+                       "the ratio of input to output rate; it is updated with received blocks only.")
+    s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
+    s.add_argument("items", nargs="*", metavar="NAME=VALUE")
+    s.set_defaults(func=cmd_src)
 
     s = sub.add_parser("pll", help="show or set the mode 2 PLL parameters",
                        usage="%(prog)s [CH] [NAME=VALUE ...]",

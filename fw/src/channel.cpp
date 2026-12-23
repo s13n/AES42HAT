@@ -143,6 +143,13 @@ void Channel::applyMode() {
         txc2 |= init(0x08) & 0xC0;
     set(0x08, txc2);
 
+    // Processing by the SRC, with its soft mute (MUTE, 0x2D bit 4)
+    set(0x2D, (init(0x2D) & ~0x10) | (srcSet_.mute ? 0x10 : 0x00));
+    set(0x2E, srcSet_.ctrl & srcCtrlMask);
+    set(0x2F, uint8_t(srcSet_.owl << 6));
+    set(0x30, srcSet_.att[0]);
+    set(0x31, srcSet_.att[1]);
+
     // GPO1 = ENx, GPO2 = M3x: output low (0x00) or high (0x01)
     set(0x1B, mode_.phantom ? 0x01 : 0x00);
     set(0x1C, mode_.mode3 ? 0x01 : 0x00);
@@ -206,6 +213,16 @@ void Channel::setMute(bool in, bool out) {
         return;
     muteIn_ = in;
     muteOut_ = out;
+    if (mode_.host)
+        return;             // under host control, the registers are the host's business
+    applyMode();
+    requestRegs();
+}
+
+void Channel::setSrc(Src const &src) {
+    if (src == srcSet_)
+        return;
+    srcSet_ = src;
     if (mode_.host)
         return;             // under host control, the registers are the host's business
     applyMode();
@@ -279,6 +296,8 @@ void Channel::rxDone(SrcBus::RxBlock const &blk) {
         auto regs = src_.regs();
         for (unsigned i = 0; i < 3; ++i)
             regs[0x13 - 1 + i] = std::byte(blk.status[i]);  // receiver status 0x13..0x15
+        for (unsigned i = 0; i < 2; ++i)
+            regs[0x32 - 1 + i] = std::byte(blk.ratio[i]);   // SRC ratio 0x32..0x33
     }
     pint_.enable(in_.irq, 4);
 }
@@ -329,6 +348,7 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , bypass_{false}
     , muteIn_{false}
     , muteOut_{false}
+    , srcSet_{}
     , clock_{}
     , regGen_{0}
     , regSentGen_{0}

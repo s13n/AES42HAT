@@ -138,6 +138,21 @@ public:
      *            the transmitter. */
     void setMute(bool in, bool out);
 
+    /** Processing by the SRC, in register format. It acts on the SRC's output,
+     * hence not on port A with the SRC bypassed. */
+    struct Src {
+        uint8_t ctrl = 0;       //!< 0x2E: AUTODEM (bit 5), DEM (4:3), IGRP (1:0)
+        uint8_t owl = 0;        //!< Output word length (0x2F bits 7:6): 0..3 = 24, 20, 18, 16 bits
+        uint8_t att[2] = {};    //!< 0x30, 0x31: attenuation left and right, 0.5 dB units
+        bool mute = false;      //!< Soft mute (0x2D bit 4): ramps the attenuation; unlike setMute()
+        bool operator==(Src const &) const = default;
+    };
+    static constexpr uint8_t srcCtrlMask = 0x3B;    //!< Without DDN, which would alias
+
+    /** Set the SRC's processing. Like the mode, this only acts while the
+     * controller is in control. */
+    void setSrc(Src const &src);
+
     /** True when the bypass is requested and in effect (controller in
      * control, no internal loopback). */
     bool bypassActive() const { return bypass_ && !mode_.host && !mode_.intloop; }
@@ -204,6 +219,7 @@ private:
     bool bypass_;               //!< Port A outputs the DIR output instead of the SRC output
     bool muteIn_;               //!< Port A output muted
     bool muteOut_;              //!< Transmitter audio data muted
+    Src srcSet_;                //!< Processing by the SRC
     Clock clock_;               //!< Clock dividers and PLL1
     uint32_t volatile regGen_;      //!< Register writes requested
     uint32_t volatile regSentGen_;  //!< regGen_ when the last register write started
