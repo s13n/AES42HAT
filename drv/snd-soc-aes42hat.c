@@ -94,6 +94,15 @@
  * controller pauses for about a block. It discards phase, channel status and
  * user data of a block with parity or coding errors or loss of lock.
  *
+ * Holdover: while an AES input is the clock source and its signal fails, the
+ * driver runs MCLK from the internal reference, at the nominal rate as before,
+ * and locks to the input again when it is back. Otherwise the clock would
+ * follow the receiver's recovered clock, which runs free at a wrong frequency
+ * without a signal, and as MCLK is the receiver's reference, that would keep
+ * it from locking to the signal again. The same if the CS2000 loses lock
+ * because the received clock has too much jitter. "Clock Locked" is off
+ * meanwhile.
+ *
  * Optional GPIOs: reset-gpios is the control processor's reset (GPIO12 on
  * the Pi, active low), released at probe; while the driver holds it, ISP
  * flashing through the UART needs the driver unbound first (SWD flashing
@@ -175,6 +184,8 @@
 #define SRC_PAGE		0x7f	/* page select: 0 control, 1 receive C/U, 2 transmit C/U */
 #define SRC_INC			0x80	/* auto increment of the register address */
 #define SRC_RATIO		0x32	/* 2 bytes: input to output rate, 5.11 bits, MSB first */
+#define SRC_RXSTAT2		0x14	/* status of the latest receive interrupt */
+#define RXSTAT2_UNLOCK		0x04	/* enabled from firmware 14 on */
 #define SRC_RXSTAT1		0x13	/* bits 1..0 RXCKR: 1, 2, 3 = PLL2 output 128, 256, 512 fs */
 
 /* CS2000 registers (I2C 0x4f) */
@@ -234,6 +245,15 @@ static const unsigned int aes42hat_nominal_rates[] = {
 #define AES42HAT_PHASE_WRAP	(192 * 65536)	/* the phase wraps at +/- half a block */
 #define AES42HAT_RX_POLL_MS	50
 
+/* Holdover: windows with a signal before locking to it again; doubled if that
+ * fails or doesn't last, up to the maximum */
+#define AES42HAT_HOLD_WINDOWS	4
+#define AES42HAT_HOLD_MAX	64
+#define AES42HAT_HOLD_STABLE	(10 * HZ)
+/* A clean clock locks in 17..36 ms without a gap in MCLK; until it locks, MCLK
+ * can be far too slow, which streams must not see for long */
+#define AES42HAT_RELOCK_MS	100
+
 /* "Capture Path": SRC always, bypass while frequency locked, bypass always */
 enum aes42hat_path { PATH_SRC, PATH_AUTO, PATH_TRANSPARENT };
 
@@ -275,6 +295,11 @@ struct aes42hat {
 	u8 factor;			/* rate factor in effect: 1 single, 2 double, 3 quad */
 	enum aes42hat_source source;
 	unsigned int ext_rate;		/* nominal rate of the external source, 0 internal */
+	bool holdover;			/* the AES source failed: MCLK from the reference */
+	unsigned int hold_good;		/* successive windows with a signal in holdover */
+	unsigned int hold_windows;	/* number of them to lock to it again */
+	bool hold_unfit;		/* CS2000 can't lock to the signal: not again with streams */
+	unsigned long lock_time;	/* jiffies when the AES source was locked to */
 	int streams;			/* open substreams */
 	bool has_rxpath;		/* firmware with the receive path register */
 	bool has_mute;			/* firmware with the mute register */
@@ -460,15 +485,20 @@ static int cs2000_locked(struct aes42hat *hat)
 	return !(b & CS2000_UNLOCK);
 }
 
+/* Lock times: from the reference 1..3 ms; from CLK_IN 100..200 periods, plus the loop */
+#define CS2000_TIMEOUT_REF	250
+#define CS2000_TIMEOUT_CLKIN(hz)	(1000 + 300000 / max(hz, 300u))
+
 /*
  * Program the CS2000: as frequency synthesizer from the reference
  * (clkin_num == 0), or in hybrid PLL mode with MCLK = clkin_num / clkin_den
  * times CLK_IN, the static ratio as fallback without CLK_IN. A change of
  * the ratio makes the CS2000 lose lock and acquire it again (data sheet
- * 5.6.2): fine at a clock change, never done while steering.
+ * 5.6.2): fine at a clock change, never done while steering. Waits for the
+ * lock for up to timeout_ms.
  */
 static int cs2000_setup(struct aes42hat *hat, unsigned int mclk, u64 clkin_num, u64 clkin_den,
-			unsigned int clkin_hz)
+			unsigned int clkin_hz, unsigned int timeout_ms)
 {
 	bool hybrid = clkin_num != 0;
 	int ret;
@@ -492,8 +522,7 @@ static int cs2000_setup(struct aes42hat *hat, unsigned int mclk, u64 clkin_num, 
 		ret = cs2000_write(hat, CS2000_GLOBAL, 0x01);		/* unfreeze */
 	if (ret)
 		return ret;
-	/* from the reference 1..3 ms; from CLK_IN 100..200 periods, plus the loop */
-	return cs2000_wait_lock(hat, hybrid ? 1000 + 300000 / max(clkin_hz, 300u) : 250);
+	return cs2000_wait_lock(hat, timeout_ms);
 }
 
 /*
@@ -571,7 +600,7 @@ static int aes42hat_set_internal(struct aes42hat *hat, unsigned int rate)
 		dev_err(dev, "control processor refused %u Hz (MCLK %u Hz): %d\n", rate, mclk, ret);
 		return ret;
 	}
-	ret = cs2000_setup(hat, mclk, 0, 1, 0);
+	ret = cs2000_setup(hat, mclk, 0, 1, 0, CS2000_TIMEOUT_REF);
 	if (ret) {
 		dev_err(dev, "clock synthesizer: MCLK %u Hz failed: %d\n", mclk, ret);
 		hat->mclk = 0;
@@ -585,8 +614,12 @@ static int aes42hat_set_internal(struct aes42hat *hat, unsigned int rate)
 	return 0;
 }
 
-/* Lock to an external source; called with hat->lock held. */
-static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src)
+/*
+ * Lock to an external source; called with hat->lock held. With resume, the
+ * clock is in holdover: streams may be running, so the rate can only change
+ * without them.
+ */
+static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src, bool resume)
 {
 	struct device *dev = &hat->ctl->dev;
 	int channel = src == SRC_WORDCLOCK ? -1 : src - SRC_AES_A;
@@ -598,9 +631,11 @@ static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src
 	if (src == SRC_WORDCLOCK && !hat->wien)
 		return -ENODEV;
 	/* Measure against the reference: start from the internal clock */
-	ret = aes42hat_set_internal(hat, hat->rate ?: 48000);
-	if (ret)
-		return ret;
+	if (!resume) {
+		ret = aes42hat_set_internal(hat, hat->rate ?: 48000);
+		if (ret)
+			return ret;
+	}
 	if (channel >= 0) {
 		ret = ctl_channel_receiving(hat, channel);
 		if (ret <= 0) {
@@ -634,15 +669,22 @@ static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src
 		dev_info(dev, "%s: %lld Hz matches no nominal rate\n", aes42hat_source_texts[src], fs);
 		return -ERANGE;
 	}
+	if (resume && nominal != hat->rate && hat->streams)
+		return -EBUSY;
 	mclk = nominal * rate_mult(nominal);
 	/* MCLK / RCLK: mult * RXCKOD / rx_mult for AES, mult for the word clock */
 	num = channel >= 0 ? (u64)rate_mult(nominal) * AES42HAT_RXCKOD : rate_mult(nominal);
 	den = channel >= 0 ? rx_mult : 1;
-	ret = ctl_set_clock(hat, rate_factor(nominal), mclk);
-	if (ret)
-		return ret;
-	ret = cs2000_setup(hat, mclk, num, den, (unsigned int)rclk);
+	if (!resume || nominal != hat->rate) {
+		ret = ctl_set_clock(hat, rate_factor(nominal), mclk);
+		if (ret)
+			return ret;
+	}
+	ret = cs2000_setup(hat, mclk, num, den, (unsigned int)rclk,
+			   resume ? AES42HAT_RELOCK_MS : CS2000_TIMEOUT_CLKIN((unsigned int)rclk));
 	if (ret) {
+		if (resume)
+			hat->hold_unfit = true;
 		dev_err(dev, "%s: clock synthesizer didn't lock: %d\n", aes42hat_source_texts[src], ret);
 		return ret;
 	}
@@ -654,6 +696,79 @@ static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src
 		 aes42hat_source_texts[src], fs, nominal, num, den, rclk);
 	aes42hat_cs_sync(hat);
 	return 0;
+}
+
+/* MCLK from the reference, all else as it is; called with hat->lock held */
+static void aes42hat_hold(struct aes42hat *hat)
+{
+	int ret = cs2000_setup(hat, hat->mclk, 0, 1, 0, CS2000_TIMEOUT_REF);
+
+	if (!ret)
+		ret = ctl_select_rclk(hat, -1, false);
+	if (ret)
+		dev_warn_ratelimited(&hat->ctl->dev, "holdover: clock setup failed: %d\n", ret);
+	hat->holdover = true;
+	hat->hold_good = 0;
+}
+
+/*
+ * Watch the AES input that is the clock source (hat->lock held); window tells
+ * that a measurement window has been evaluated.
+ */
+static void aes42hat_watch_source(struct aes42hat *hat, bool window)
+{
+	struct device *dev = &hat->ctl->dev;
+	const struct aes42hat_rx *r;
+	bool lost, unfit = false;
+	int ch, ret;
+	u8 st;
+
+	if (hat->source < SRC_AES_A || hat->source > SRC_AES_D)
+		return;
+	ch = hat->source - SRC_AES_A;
+	r = &hat->rx[ch];
+	if (!hat->holdover) {
+		/* UNLOCK stays in the image until the next block arrives */
+		lost = hat->has_rxerr && !src_reg_read(hat, ch, SRC_RXSTAT2, &st, 1) &&
+		       (st & RXSTAT2_UNLOCK);
+		if (!lost && !(window && !r->prev_valid && !r->faulty)) {
+			/* a receiver can follow jitter that is too much for the CS2000 */
+			unfit = cs2000_locked(hat) == 0;
+			if (!unfit)
+				return;
+		}
+		if (time_before(jiffies, hat->lock_time + AES42HAT_HOLD_STABLE))
+			hat->hold_windows = min(2 * hat->hold_windows, AES42HAT_HOLD_MAX);
+		else
+			hat->hold_windows = AES42HAT_HOLD_WINDOWS;
+		aes42hat_hold(hat);
+		hat->hold_unfit = unfit;
+		dev_info(dev, "%s: %s, clock from the reference meanwhile\n",
+			 aes42hat_source_texts[hat->source],
+			 unfit ? "clock synthesizer lost lock" : "signal lost");
+		return;
+	}
+	if (!window)
+		return;
+	hat->hold_good = r->prev_valid ? hat->hold_good + 1 : 0;
+	if (!r->prev_valid && !r->faulty)	/* gone: may be another one when it is back */
+		hat->hold_unfit = false;
+	if (hat->hold_good < hat->hold_windows)
+		return;
+	if (hat->hold_unfit && hat->streams)	/* each attempt disturbs them */
+		return;
+	ret = aes42hat_lock_external(hat, hat->source, true);
+	if (!ret) {
+		hat->holdover = false;
+		hat->lock_time = jiffies;
+		return;
+	}
+	dev_info_ratelimited(dev, "%s: locking to it again failed: %d\n",
+			     aes42hat_source_texts[hat->source], ret);
+	if (!hat->streams)	/* the rate may have been changed */
+		aes42hat_set_internal(hat, hat->rate);
+	aes42hat_hold(hat);
+	hat->hold_windows = min(2 * hat->hold_windows, AES42HAT_HOLD_MAX);
 }
 
 /* Stop the host's clock on RCLK and return the pin to an input. */
@@ -702,7 +817,8 @@ static int aes42hat_set_ptp(struct aes42hat *hat, unsigned int rate)
 	}
 	ret = ctl_set_clock(hat, factor, mclk);
 	if (!ret)
-		ret = cs2000_setup(hat, mclk, rate_mult(rate), 1, rate);
+		ret = cs2000_setup(hat, mclk, rate_mult(rate), 1, rate,
+				   CS2000_TIMEOUT_CLKIN(rate));
 	if (ret) {
 		dev_err(dev, "PTP: clock setup for %u Hz failed: %d\n", rate, ret);
 		aes42hat_gpclk_off(hat);
@@ -738,7 +854,7 @@ static int aes42hat_set_source(struct aes42hat *hat, enum aes42hat_source src)
 		if (ret)
 			aes42hat_set_internal(hat, hat->rate ?: 48000);
 	} else {
-		ret = aes42hat_lock_external(hat, src);
+		ret = aes42hat_lock_external(hat, src, false);
 		if (ret) {	/* back to the internal clock */
 			ctl_select_rclk(hat, -1, false);
 			aes42hat_set_internal(hat, hat->rate ?: 48000);
@@ -748,6 +864,10 @@ static int aes42hat_set_source(struct aes42hat *hat, enum aes42hat_source src)
 		hat->source = src;
 	else
 		hat->source = SRC_INTERNAL;
+	hat->holdover = false;
+	hat->hold_unfit = false;
+	hat->hold_windows = AES42HAT_HOLD_WINDOWS;
+	hat->lock_time = jiffies;
 	if (source_sets_rate(hat->source))
 		hat->ext_rate = 0;
 out:
@@ -858,11 +978,13 @@ static int aes42hat_rate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
 
 static int aes42hat_locked_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
-	int ret = cs2000_locked(kctl_hat(kcontrol));
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	int ret = cs2000_locked(hat);
 
 	if (ret < 0)
 		return ret;
-	uc->value.integer.value[0] = ret;
+	/* in holdover, it is locked to the reference, not to the source */
+	uc->value.integer.value[0] = ret && !READ_ONCE(hat->holdover);
 	return 0;
 }
 
@@ -1618,6 +1740,7 @@ static void aes42hat_rx_work(struct work_struct *work)
 {
 	struct aes42hat *hat = container_of(to_delayed_work(work), struct aes42hat, rx_work);
 	int notify[AES42HAT_CHANNELS] = { 0 }, ch;
+	bool window = false;
 	u8 count;
 
 	mutex_lock(&hat->lock);
@@ -1626,9 +1749,11 @@ static void aes42hat_rx_work(struct work_struct *work)
 	    (!hat->meas_seen || count != hat->meas_count)) {
 		hat->meas_count = count;
 		hat->meas_seen = true;
+		window = true;
 		for (ch = 0; ch < AES42HAT_CHANNELS; ch++)
 			notify[ch] = aes42hat_rx_eval(hat, ch) | aes42hat_rx_errors(hat, ch);
 	}
+	aes42hat_watch_source(hat, window);
 	mutex_unlock(&hat->lock);
 
 	for (ch = 0; ch < AES42HAT_CHANNELS; ch++) {

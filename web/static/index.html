@@ -22,7 +22,7 @@
       <label class="field" title="What the card’s sampling clock follows. Internal: its own reference, the crystal or the 10 MHz input. AES A–D: the clock recovered from that input. Word Clock: the word clock input. PTP: network time. It can’t be changed while a program has the card open."><span>Source</span><select data-ctl="Clock Source"></select></label>
       <div class="field" title="The rate in effect. With Internal and PTP, the program that plays or records chooses it; with AES and Word Clock, it follows the source."><span>Sample rate</span><output data-ctl="Sample Rate" data-fmt="enum"></output></div>
       <div class="field" title="Nominal rate of the AES or word clock source; none with Internal and PTP."><span>External rate</span><output data-ctl="External Rate" data-fmt="enum"></output></div>
-      <div class="field" title="Whether the clock synthesizer, which makes the card’s master clock, has locked to its source."><span>Synthesizer</span><output data-ctl="Clock Locked" data-fmt="locked"></output></div>
+      <div class="field" title="Whether the clock synthesizer, which makes the card’s master clock, has locked to its source. If the AES input used as source fails, the card runs from its own clock until the signal is back, and this shows “unlocked”."><span>Synthesizer</span><output data-ctl="Clock Locked" data-fmt="locked"></output></div>
     </div>
   </section>
 

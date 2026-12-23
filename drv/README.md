@@ -58,7 +58,7 @@ double, quad speed); capture and playback always run at the same rate.
 | `Clock Source` | `Internal`, `AES A`..`AES D`, `Word Clock`, `PTP`; can't change while a stream is open |
 | `External Rate` | nominal rate of an AES or word clock source (`none` for Internal and PTP); streams open only at this rate (read only) |
 | `Sample Rate` | nominal rate in effect (read only) |
-| `Clock Locked` | lock state of the CS2000 (read only) |
+| `Clock Locked` | the CS2000 is locked to the clock source; off in holdover (read only) |
 | `AES x Phantom Power Switch` | AES42 phantom power of channel x |
 | `AES x Remote Mode` | `Mode 2` / `Mode 3` remote control |
 | `AES x Mic Sync Switch` | mode 2 synchronization of the microphone |
@@ -249,13 +249,33 @@ send a right one; the web page and `aes42hat cs` check it.
 - **Internal**: the CS2000 synthesizes MCLK from its 10 MHz reference (the
   crystal, or the 10 MHz input); the application chooses the rate.
 - **AES A..D**: the recovered clock of that receiver (RXCKO / 8) drives RCLK,
-  and the CS2000 locks MCLK to it (hybrid mode, falls back to the reference
-  without a signal). The rate is the nominal rate nearest to the received one
-  (within 4 %).
+  and the CS2000 locks MCLK to it (hybrid mode). The rate is the nominal rate
+  nearest to the received one (within 4 %). Without a signal: see "Holdover".
 - **Word Clock**: the word clock input J94 drives RCLK, otherwise as AES.
 - **PTP**: GPCLK2 of the Pi drives RCLK at the sampling rate, the CS2000 locks
   to it; the application chooses the rate. Without `aes42hat-ptpd` the rate
   is only as exact as GPCLK2 (see below).
+
+### Holdover
+
+If the signal of the AES input that is the clock source fails, the driver runs MCLK from
+the internal reference at the same nominal rate, also while streams are running, and locks
+to the input again when its signal has been back for 4 measurement windows (about 1 s).
+If that fails or the signal is lost again within 10 s, it waits twice as long, up to 64
+windows. `Clock Source` stays as it is and `Clock Locked` is off meanwhile. If the
+signal comes back at another nominal rate, the card only follows when no stream is
+open. An input with nothing but errors (see "Receive errors") isn't locked to again, but doesn't
+cause the holdover either.
+
+The same happens if the CS2000 loses lock although the receiver doesn't: the receiver
+follows much more jitter than the CS2000. While the CS2000 isn't locked, MCLK can be far
+too slow, so an attempt to lock again ends after 100 ms, and after a failed one the driver
+doesn't try again while a stream is open, unless the signal has been gone in between.
+
+Without this, the clock would follow RXCKO, which runs free at a wrong frequency when the
+signal is missing. As MCLK is the reference of the receivers, that can keep them from
+locking again: seen on 2026-12-23 with a frame rate of 23.9 kHz instead of 48 kHz, until another
+clock source was selected.
 
 ## Locking to PTP
 
