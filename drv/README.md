@@ -69,6 +69,8 @@ double, quad speed); capture and playback always run at the same rate.
 | `AES x Remote Command` | sends up to 4 AES42 remote commands once: 8 bytes, pairs of command and data byte (AES42 annex A), unused pairs `0xff 0xff`; needs phantom power and `Mode 2`. Write only, so `alsactl` doesn't save and repeat them |
 | `AES x Transmit Source` | what the output of channel x sends: `Playback` (default), or its own input as external loopback, taken at the `SRC Output`, the `Receiver Output` (clean only if the input is synchronous) or the `Line Input` (the received signal passed on as it is, with its own clock and channel status) |
 | `AES x Internal Loopback Switch` | channel x captures its own playback signal instead of the input (default off); takes precedence over `AES x Capture Path` |
+| `AES x Capture Switch` | off mutes the input: channel x records silence, also with the internal loopback (firmware 12) |
+| `AES x Playback Switch` | off mutes the output: silence is transmitted, channel status and user data go on; no effect while `AES x Transmit Source` is `Line Input` (firmware 12) |
 | `Console Channel` | `Off`, `AES A`..`AES D`: the microphone whose console (SCHOEPS console mode) is on the UART (`/dev/ttyAMA0`); `Off` ends console mode |
 | `IEC958 Capture Default` / `IEC958 Playback Default`, index 0..3 | received / transmitted channel status of A..D, see "Transmitted channel status" |
 | `IEC958 Right Capture Default` / `IEC958 Right Playback Default`, index 0..3 | the same for the right subchannel |

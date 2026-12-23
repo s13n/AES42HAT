@@ -1406,6 +1406,7 @@ Registers of a channel block, by offset from its start:
 | 0x18 | PLL Dmax, maximum differential gain, 1..255 (default 8) |
 | 0x1A..0x1B | PLL target phase, signed, in units of 1/65536 period (default 0) |
 | 0x20 | Receive path: bit 0 BYPASS (1: port A takes the receiver (DIR) output instead of the SRC output); read-only: bit 6 RXLOCK (receiver lock), bit 7 bypass in effect (BYPASS, controller in control, no internal loopback); takes effect at the end of the transfer; reading it clears RXLOCK_CHANGED of the channel; see "Receive path and SRC bypass" |
+| 0x21 | Mute (firmware 12): bit 0 INPUT, port A output (AMUTE, 0x03 bit 6), i.e. what the Pi receives, whatever its source; bit 1 OUTPUT, the transmitted audio data (TXMUTE, 0x08 bit 1), while channel status and user data go on; no effect with EXTLOOP = 3, which bypasses the transmitter. Both mute at once, without a ramp; not under host control (PASSTHRU); takes effect at the end of the transfer; reset value 0 |
 
 The PLL parameters of a channel (0x10..0x1B) take effect at the end of the
 transfer.

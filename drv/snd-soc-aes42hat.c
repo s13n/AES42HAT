@@ -72,6 +72,10 @@
  * are independent; a switch changes the delay of the channel by the SRC's
  * group delay (5 samples measured at 48 kHz).
  *
+ * Mutes (firmware 12 or later): "AES x Capture Switch" and "AES x Playback
+ * Switch", off = muted (ALSA's convention), mute the SRC4392's port A output
+ * and its transmitter.
+ *
  * Optional GPIOs: reset-gpios is the control processor's reset (GPIO12 on
  * the Pi, active low), released at probe; while the driver holds it, ISP
  * flashing through the UART needs the driver unbound first (SWD flashing
@@ -124,6 +128,10 @@
 #define RXPATH_RXLOCK		0x40	/* read-only: receiver lock */
 #define RXPATH_ACTIVE		0x80	/* read-only: bypass in effect */
 #define CTL_RXPATH_VERSION	6
+#define CTL_CH_MUTE		0x21	/* mute (firmware 12), see below */
+#define MUTE_IN			0x01	/* port A output, what the host captures */
+#define MUTE_OUT		0x02	/* transmitted audio data */
+#define CTL_MUTE_VERSION	12
 #define MODE_EXTLOOP		0x06	/* source of the transmitted signal, 2 bits */
 #define MODE_EXTLOOP_SHIFT	1
 #define MODE_INTLOOP		0x08	/* port A outputs its own input */
@@ -220,6 +228,7 @@ struct aes42hat {
 	unsigned int ext_rate;		/* nominal rate of the external source, 0 internal */
 	int streams;			/* open substreams */
 	bool has_rxpath;		/* firmware with the receive path register */
+	bool has_mute;			/* firmware with the mute register */
 	struct aes42hat_rx rx[AES42HAT_CHANNELS];
 	u8 meas_count;			/* measurement count last evaluated */
 	bool meas_seen;
@@ -1603,8 +1612,58 @@ static const struct snd_kcontrol_new aes42hat_rxpath_controls[] = {
 	AES42HAT_RXPATH_CONTROLS(3, "D"),
 };
 
+/* "AES x Capture Switch" / "AES x Playback Switch": on = not muted */
+static int aes42hat_mute_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	unsigned long pv = kcontrol->private_value;
+	u8 mute;
+	int ret = ctl_ch_read(kctl_hat(kcontrol), PV_CH(pv), CTL_CH_MUTE, &mute, 1);
+
+	if (ret)
+		return ret;
+	uc->value.integer.value[0] = !(mute & PV_X(pv));
+	return 0;
+}
+
+static int aes42hat_mute_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	unsigned long pv = kcontrol->private_value;
+	u8 mute, val;
+	int ret;
+
+	mutex_lock(&hat->lock);
+	ret = ctl_ch_read(hat, PV_CH(pv), CTL_CH_MUTE, &mute, 1);
+	if (!ret) {
+		val = uc->value.integer.value[0] ? mute & ~PV_X(pv) : mute | PV_X(pv);
+		if (val != mute) {
+			ret = i2c_smbus_write_byte_data(hat->ctl, CTL_CHANNEL(PV_CH(pv)) + CTL_CH_MUTE, val);
+			if (!ret)
+				ret = 1;
+		}
+	}
+	mutex_unlock(&hat->lock);
+	return ret;
+}
+
+#define AES42HAT_MUTE_CONTROLS(ch, letter)						\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Capture Switch",	\
+	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_mute_get,			\
+	  .put = aes42hat_mute_put, .private_value = CH_PV(ch, MUTE_IN) },		\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Playback Switch",	\
+	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_mute_get,			\
+	  .put = aes42hat_mute_put, .private_value = CH_PV(ch, MUTE_OUT) }
+
+static const struct snd_kcontrol_new aes42hat_mute_controls[] = {
+	AES42HAT_MUTE_CONTROLS(0, "A"),
+	AES42HAT_MUTE_CONTROLS(1, "B"),
+	AES42HAT_MUTE_CONTROLS(2, "C"),
+	AES42HAT_MUTE_CONTROLS(3, "D"),
+};
+
 /* Component probe: add the IEC958 controls straight to the card (private
- * data = component, like the component controls), and with firmware 6 the
+ * data = component, like the component controls), with firmware 12 the
+ * mutes, and with firmware 6 the
  * receive path controls, whose pointers the notifications need; then start
  * the SRC bypass policy. */
 static int aes42hat_component_probe(struct snd_soc_component *component)
@@ -1623,6 +1682,11 @@ static int aes42hat_component_probe(struct snd_soc_component *component)
 			return ret;
 		if (k->put == aes42hat_iec958_put && (PV_X(k->private_value) & CS_RIGHT))
 			hat->kc_tx_right[PV_CH(k->private_value)] = kc;
+	}
+	for (i = 0; hat->has_mute && i < ARRAY_SIZE(aes42hat_mute_controls); i++) {
+		ret = snd_ctl_add(card, snd_ctl_new1(&aes42hat_mute_controls[i], component));
+		if (ret)
+			return ret;
 	}
 	hat->card = card;
 	if (!hat->has_rxpath)
@@ -1876,6 +1940,7 @@ static int aes42hat_probe(struct i2c_client *client)
 				     ret, CTL_MIN_VERSION);
 	dev_info(dev, "control processor firmware version %d\n", ret);
 	hat->has_rxpath = ret >= CTL_RXPATH_VERSION;
+	hat->has_mute = ret >= CTL_MUTE_VERSION;
 	INIT_DELAYED_WORK(&hat->rx_work, aes42hat_rx_work);
 
 	hat->cs2000 = devm_i2c_new_dummy_device(dev, client->adapter, CS2000_ADDR);

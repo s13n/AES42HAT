@@ -129,6 +129,15 @@ public:
      * control; internal loopback takes precedence. */
     void setBypass(bool on);
 
+    /** Mute the audio data; takes effect at once, without a ramp. Like the
+     * mode, this only acts while the controller is in control.
+     * @param in  Port A output, i.e. what the Pi receives, whatever its source
+     *            (AMUTE, 0x03 bit 6)
+     * @param out Transmitter (TXMUTE, 0x08 bit 1); channel status and user
+     *            data go on. No effect with TxSource::input, which bypasses
+     *            the transmitter. */
+    void setMute(bool in, bool out);
+
     /** True when the bypass is requested and in effect (controller in
      * control, no internal loopback). */
     bool bypassActive() const { return bypass_ && !mode_.host && !mode_.intloop; }
@@ -193,6 +202,8 @@ private:
     Mode mode_;                 //!< Channel mode as set via board control
     Rclk rclk_;                 //!< RXCKO setting
     bool bypass_;               //!< Port A outputs the DIR output instead of the SRC output
+    bool muteIn_;               //!< Port A output muted
+    bool muteOut_;              //!< Transmitter audio data muted
     Clock clock_;               //!< Clock dividers and PLL1
     uint32_t volatile regGen_;      //!< Register writes requested
     uint32_t volatile regSentGen_;  //!< regGen_ when the last register write started

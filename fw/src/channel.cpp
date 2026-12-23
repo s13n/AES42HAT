@@ -119,7 +119,8 @@ void Channel::applyMode() {
     // loopback, the receiver (DIR) output with the SRC bypassed, else as
     // configured in the init data (SRC)
     uint8_t aouts = mode_.intloop ? 0x00 : bypass_ ? 0x20 : init(0x03) & 0x30;
-    set(0x03, (reg(0x03) & ~0x30) | aouts);
+    // and its mute (AMUTE, bit 6)
+    set(0x03, (reg(0x03) & ~0x70) | aouts | (muteIn_ ? 0x40 : 0x00));
 
     // DIT input source (TXIS, 0x07 bits 4:3): Port A, Port B, DIR, SRC
     uint8_t txis = 0;
@@ -134,7 +135,8 @@ void Channel::applyMode() {
     // Line driver source (LDMUX, 0x08 bit 4) and bypass multiplexer (BYPMUX,
     // 0x08 bits 7:6): for input loopback, the line receiver selected by the
     // input multiplexer (RXMUX, 0x0D bits 1:0) goes straight to the line driver
-    uint8_t txc2 = reg(0x08) & ~0xD0;
+    // The transmitter's mute (TXMUTE, bit 1) zeroes the audio data
+    uint8_t txc2 = (reg(0x08) & ~0xD2) | (muteOut_ ? 0x02 : 0x00);
     if (mode_.tx == TxSource::input)
         txc2 |= 0x10 | (reg(0x0D) & 0x03) << 6;
     else
@@ -193,6 +195,17 @@ void Channel::setBypass(bool on) {
     if (on == bypass_)
         return;
     bypass_ = on;
+    if (mode_.host)
+        return;             // under host control, the registers are the host's business
+    applyMode();
+    requestRegs();
+}
+
+void Channel::setMute(bool in, bool out) {
+    if (in == muteIn_ && out == muteOut_)
+        return;
+    muteIn_ = in;
+    muteOut_ = out;
     if (mode_.host)
         return;             // under host control, the registers are the host's business
     applyMode();
@@ -314,6 +327,8 @@ Channel::Channel(Integration const &in, SrcBus &bus, lpc865::Ftm &ftm, lpc865::P
     , mode_{}
     , rclk_{}
     , bypass_{false}
+    , muteIn_{false}
+    , muteOut_{false}
     , clock_{}
     , regGen_{0}
     , regSentGen_{0}

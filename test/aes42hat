@@ -70,6 +70,9 @@ CH_PLLSTAT = 0x0C       # 4 bytes: word, comparator output
 CH_PLLPAR = 0x10        # 12 bytes of PLL parameters
 CH_RXPATH = 0x20        # receive path: bit 0 BYPASS, bit 6 RXLOCK, bit 7 bypass in effect (firmware 6)
 
+CH_MUTE = 0x21          # bit 0 input (port A output), bit 1 output (transmitter) (firmware 12)
+MUTES = {"in": 0x01, "out": 0x02}
+
 
 def chreg(ch, off):
     """Board control register address of offset off in the block of channel ch."""
@@ -383,6 +386,32 @@ def cmd_bypass(hat, args):
     for c, d in res.items():
         print(f"{c}: bypass={'on' if d['bypass'] else 'off'} rxlock={'yes' if d['rxlock'] else 'no'} "
               f"in effect={'yes' if d['active'] else 'no'}")
+
+
+def cmd_mute(hat, args):
+    chans = parse_channels(args.channel)
+    sets = []
+    for item in args.items:
+        k, _, v = item.partition("=")
+        if k not in MUTES or not v:
+            raise Error(f"expected in=on|off or out=on|off, not {item!r}")
+        sets.append((MUTES[k], parse_bool(v)))
+    res = {}
+    for ch in chans:
+        m = hat.board_read(chreg(ch, CH_MUTE))[0]
+        for bit, on in sets:
+            m = m | bit if on else m & ~bit
+        if sets:
+            hat.board_write(chreg(ch, CH_MUTE), m)
+            m = hat.board_read(chreg(ch, CH_MUTE))[0]
+        res[CHANNELS[ch]] = {k: bool(m & bit) for k, bit in MUTES.items()}
+    if sets and not args.verbose:
+        return
+    if args.json:
+        print(json.dumps(res))
+        return
+    for c, d in res.items():
+        print(f"{c}: " + " ".join(f"{k}={'on' if v else 'off'}" for k, v in d.items()))
 
 
 def cmd_mode(hat, args):
@@ -1305,6 +1334,13 @@ def main(argv=None):
     s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
     s.add_argument("state", nargs="?", help="on or off")
     s.set_defaults(func=cmd_bypass)
+
+    s = sub.add_parser("mute", help="show or set the mutes of input and output (firmware 12)",
+                       usage="%(prog)s [CH] [in=on|off] [out=on|off]",
+                       description="in: what the Pi records; out: the transmitted audio data.")
+    s.add_argument("channel", nargs="?", default="all", help="A..D, A,C or all (default)")
+    s.add_argument("items", nargs="*", metavar="NAME=on|off", help="in, out")
+    s.set_defaults(func=cmd_mute)
 
     s = sub.add_parser("pll", help="show or set the mode 2 PLL parameters",
                        usage="%(prog)s [CH] [NAME=VALUE ...]",

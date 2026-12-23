@@ -61,6 +61,10 @@ void BoardControl::deselect() {
         if (rxPathDirty_ & 1u << i)
             chans_[i].setBypass(rxPath_[i] & BYPASS);
     rxPathDirty_ = 0;
+    for (unsigned i = 0; i < channels && i < chans_.size(); ++i)
+        if (muteDirty_ & 1u << i)
+            chans_[i].setMute(mute_[i] & MUTE_IN, mute_[i] & MUTE_OUT);
+    muteDirty_ = 0;
     for (unsigned i = 0; i < channels && i < chans_.size(); ++i) {
         if (newMode_[i] == mode_[i])
             continue;
@@ -168,6 +172,8 @@ uint8_t BoardControl::readChannel(unsigned ch, unsigned off) {
         bool active = ch < chans_.size() && chans_[ch].bypassActive();
         return (rxPath_[ch] & BYPASS) | (rxLock_[ch] ? RXLOCK : 0) | (active ? BYPASSED : 0);
     }
+    case MUTE:
+        return mute_[ch];
     default:
         return 0;
     }
@@ -236,6 +242,10 @@ void BoardControl::writeChannel(unsigned ch, unsigned off, uint8_t val) {
     case RXPATH:
         rxPath_[ch] = val & BYPASS;
         rxPathDirty_ |= 1u << ch;
+        break;
+    case MUTE:
+        mute_[ch] = val & (MUTE_IN | MUTE_OUT);
+        muteDirty_ |= 1u << ch;
         break;
     default:
         break;
@@ -338,6 +348,8 @@ BoardControl::BoardControl(std::span<Channel> chans, ServiceRequest &sr, Phantom
     , measCount_{0}
     , rxPath_{}
     , rxPathDirty_{0}
+    , mute_{}
+    , muteDirty_{0}
     , rxLock_{}
     , chans_{chans}
     , sr_{sr}

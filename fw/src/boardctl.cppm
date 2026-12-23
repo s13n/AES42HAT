@@ -91,12 +91,15 @@ import rclkmeter;
  *   blocks received in the latest window, the latest without UNLOCK; bit 7
  *   (read-only): the bypass is in effect. Reading it clears
  *   ServiceRequest::RXLOCK_CHANGED of the channel.
+ * - 0x21 Mute: bit 0 INPUT, port A output (what the Pi receives), bit 1
+ *   OUTPUT, transmitted audio data (Channel::setMute); takes effect at the
+ *   end of the transfer.
  * 0x04..0x0F of all channels are latched at the start of a read transfer.
  */
 export class BoardControl : public lpc865::I2cTarget::Callback, public PhaseMeter::Listener {
 public:
     static constexpr uint8_t address = 0x74;
-    static constexpr uint8_t firmwareVersion = 0x0B;
+    static constexpr uint8_t firmwareVersion = 0x0C;
 
     static constexpr uint32_t mclkDefault = 24576000;   //!< Hz, as in the SRC4392 initialization
     static constexpr uint32_t mclkMin = 10000000;       //!< Hz
@@ -134,6 +137,13 @@ public:
         PLLSTAT = 0x0C,     //!< PLL status, 4 bytes, read-only
         PLLPAR = 0x10,      //!< PLL parameters, 12 bytes
         RXPATH = 0x20,      //!< Receive path: SRC bypass, receiver lock
+        MUTE = 0x21,        //!< Mute of the input and the output
+    };
+
+    /** Bits of the mute register. */
+    enum MuteBits : uint8_t {
+        MUTE_IN = 0x01,     //!< Port A output, i.e. what the Pi receives
+        MUTE_OUT = 0x02,    //!< Transmitted audio data
     };
 
     /** Bits of the receive path register. */
@@ -202,6 +212,8 @@ private:
     uint8_t measCount_;         //!< Measurement count, likewise
     uint8_t rxPath_[channels];  //!< Receive path registers as written (BYPASS)
     uint8_t rxPathDirty_;       //!< Channels whose receive path was written in this transfer (bit mask)
+    uint8_t mute_[channels];    //!< Mute registers as written
+    uint8_t muteDirty_;         //!< Channels whose mute was written in this transfer (bit mask)
     bool volatile rxLock_[channels];    //!< Receiver lock, as of the latest measurement
     std::span<Channel> chans_;
     ServiceRequest &sr_;
