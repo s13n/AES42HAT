@@ -37,13 +37,16 @@ const FMT = {
   lamp: c => c.value[0] ? lamp("ok", "yes") : lamp("off", "no"),
   // internal loopback takes port A away from both the SRC and the receiver
   bypass: (c, ch) => ctl(`AES ${LETTERS[ch]} Internal Loopback Switch`)?.value?.[0]
-    ? lamp("off", "— (internal loopback)") : FMT.lamp(c),
+    ? lamp("off", "— (internal loopback)")
+    : c.value[0] && ctl(`AES ${LETTERS[ch]} Frequency Lock`)?.value?.[0] === false && ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0]
+      ? lamp("warn", "yes, without lock: slips") : FMT.lamp(c),
   signal: c => c.value[0] ? lamp("ok", "receiving") : lamp("off", "no signal"),
   ppm: c => {
     if (c.value[0] === -32768) return lamp("off", "—");
     const h = deviations.get(c.numid) ?? c.value, v = h.reduce((a, b) => a + b) / h.length;
     return `${v >= 0 ? "+" : "−"}${Math.abs(v / 100).toFixed(2)} ppm`;
   },
+  hz: c => c.value[0] ? `${(c.value[0] / 1000).toFixed(2)} kHz` : lamp("off", "—"),
   volt: (c, ch) => {
     const v = c.value[0] / 10, on = ctl("AES $ Phantom Power Switch".replace("$", LETTERS[ch]))?.value?.[0];
     const text = `${v.toFixed(1)} V`;
@@ -76,6 +79,7 @@ function buildChannels() {
     $(".channel", node).dataset.ch = ch;
     // the tooltip of a name also on its value
     for (const dt of $$("dt[title]", node)) dt.nextElementSibling.title = dt.title;
+    buildSrc($(".srcfold", node), ch);
     $(".udfold", node).ontoggle = ev => {
       if (ev.target.open) renderUd(ch);
       else mics[ch].pending = {};
@@ -204,19 +208,101 @@ function render(numid, force = false) {
   }
   // dependants
   if (/^AES . Phantom Power Switch$/.test(c.name)) render(ctl(c.name.replace("Power Switch", "Voltage"))?.numid);
-  if (/^AES . Internal Loopback Switch$/.test(c.name)) render(ctl(c.name.replace("Internal Loopback Switch", "SRC Bypass"))?.numid);
+  if (/^AES . (Internal Loopback Switch|Frequency Lock|Signal)$/.test(c.name)) render(ctl(`AES ${c.name[4]} SRC Bypass`)?.numid);
   if (/^IEC958 (Right )?Capture Default$/.test(c.name)) renderRx(c.index);
   if (/^AES . Signal$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdNone(LETTERS.indexOf(c.name[4]));
   if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);
   if (/^AES . (Mic Sync Switch|Signal|Deviation|Remote Mode)$/.test(c.name)) renderSync(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Playback Switch|Transmit Source)$/.test(c.name)) renderOutNote(LETTERS.indexOf(c.name[4]));
+  if (/^AES . (Capture Path|Internal Loopback Switch|SRC Capture Volume|SRC Capture Switch)$/.test(c.name)) renderSrc(LETTERS.indexOf(c.name[4]));
+  if (/^AES . (Capture Path|De-Emphasis)$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
   if (c.name === "IEC958 Capture Default") renderSync(c.index);
   if (c.name === "Sample Rate") {
     LETTERS.forEach((_, i) => { renderRx(i); renderSync(i); });
     renderTxCommon();
   }
   renderRaw(c);
+}
+
+// --- functions of the sample rate converter --------------------------------
+// Only with the capture path SRC: the others ask for the unprocessed input, and the
+// driver keeps them neutral.
+
+const VOL_MAX = 255;            // 0 dB, steps of 0.5 dB
+const volCtl = ch => ctl(`AES ${LETTERS[ch]} SRC Capture Volume`);
+const vols = LETTERS.map(() => ({linked: null, next: null, busy: false}));   // linked: null until known
+
+function buildSrc(fold, ch) {
+  const st = vols[ch], box = $(".vol", fold);
+  $("summary", fold).onclick = ev => { if (fold.classList.contains("locked")) ev.preventDefault(); };
+  for (const row of $$(".volrow", fold)) {
+    const side = Number(row.dataset.side), [range, num] = $$("input", row);
+    const set = v => {
+      const value = [...(st.next ?? volCtl(ch).value)];
+      value[side] = Math.min(VOL_MAX, Math.max(0, Math.round(v)));
+      if (st.linked) value[1 - side] = value[side];
+      sendVolume(ch, value);
+    };
+    range.oninput = () => set(Number(range.value));
+    num.onchange = () => num.value === "" ? renderSrc(ch, true) : set(VOL_MAX + 2 * Number(num.value));
+  }
+  $(".vollink", box).onchange = ev => {
+    st.linked = ev.target.checked;
+    const [l, r] = volCtl(ch).value;
+    if (st.linked && l !== r) sendVolume(ch, [l, l]);
+    else renderSrc(ch);
+  };
+}
+
+// While the slider moves, only the latest value is sent once the previous one
+// is through; the display follows the slider, not the answers.
+async function sendVolume(ch, value) {
+  const st = vols[ch];
+  st.next = value;
+  renderSrc(ch, true);
+  if (st.busy) return;
+  st.busy = true;
+  let sent;
+  do {
+    sent = st.next;
+    if (!await write(volCtl(ch).numid, sent)) break;
+  } while (st.next !== sent);
+  st.busy = false;
+  st.next = null;
+  renderSrc(ch);
+}
+
+// force: also a number field that has the focus
+function renderSrc(ch, force = false) {
+  const L = LETTERS[ch], fold = $(".srcfold", panel(ch)), c = volCtl(ch), st = vols[ch];
+  const path = ctl(`AES ${L} Capture Path`)?.value?.[0], loop = ctl(`AES ${L} Internal Loopback Switch`)?.value?.[0];
+  const locked = !c || path !== 0;
+  fold.classList.toggle("locked", locked);
+  if (locked) fold.open = false;
+  $(".srcnote", fold).innerHTML = !c ? lamp("off", "needs a newer driver") : locked ? lamp("off", "needs capture path SRC")
+    : loop ? lamp("warn", "not recorded: internal loopback")
+    : ctl(`AES ${L} SRC Capture Switch`)?.value?.[0] === false ? lamp("warn", "soft mute on") : "";
+  if (!c?.value) return;
+  const value = st.next ?? c.value;
+  st.linked = (st.linked ?? true) && value[0] === value[1];
+  $(".vol", fold).classList.toggle("linked", st.linked);
+  $(".vollink", fold).checked = st.linked;
+  $$(".volrow", fold).forEach((row, i) => {
+    const [range, num] = $$("input", row);
+    range.value = value[i];
+    if (force || document.activeElement !== num) num.value = ((value[i] - VOL_MAX) / 2).toFixed(1);
+  });
+  for (const e of $$(".vol input", fold)) e.disabled = readOnly;
+}
+
+// The input's pre-emphasis, and whether the converter removes it: a note
+function emphasisNote(ch, d) {
+  if (!d?.emphasis || /^(not indicated|none)$/.test(d.emphasis)) return "";
+  const L = LETTERS[ch], src = ctl(`AES ${L} Capture Path`)?.value?.[0] === 0;
+  const item = ctl(`AES ${L} De-Emphasis`), mode = src && item?.value ? item.items[item.value[0]] : "Off";
+  const removed = d.emphasis === AES3.EMPHASIS_50_15 && (mode === "Automatic" ? d.deemphasisRate : mode !== "Off");
+  return removed ? lamp("ok", "emphasis removed") : lamp("warn", `emphasis ${d.emphasis}`);
 }
 
 // the transmitter's mute doesn't reach a line input passed on
@@ -310,6 +396,7 @@ function renderRx(ch) {
   else if (!empty) {
     if (blocks.some(b => !(b[0] & 1))) notes.push(lamp("warn", "consumer"));
     if (blocks.some(b => (b[0] & 1) && AES3.crcc(b) !== b[23])) notes.push(lamp("bad", "CRCC wrong"));
+    notes.push(emphasisNote(ch, AES3.decode(bl)));
     if (br && !sameBlock(bl, br)) notes.push(`<span class="muted">subchannels differ</span>`);
   } else notes.push(lamp("off", "none"));
   $(".rxnote", panel(ch)).innerHTML = notes.join(" ");

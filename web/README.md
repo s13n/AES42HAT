@@ -24,7 +24,23 @@ The driver refuses to change the clock source while an audio stream is open.
 The page then tells which program has the card open and how to release it;
 PipeWire keeps it open even when nothing is playing.
 
-Input and output of each channel have a mute. The input's records silence, the
+The collapsed panel "Sample rate converter" holds the functions of the
+SRC4392's converter: volume (left and right, linked or not), soft mute, de-emphasis, word
+length, filter delay, and the input's rate as the converter measures it. It is
+only available with "Capture path" = SRC. Auto and Transparent ask for the unprocessed input;
+the driver then keeps these functions neutral, bypassed or not, and applies the
+settings again with SRC. They need firmware 13 and its driver.
+
+If the input's channel status indicates a pre-emphasis, the title of "Received
+channel status" warns, or tells that the converter removes it. The latter is
+derived from the settings, not measured.
+
+"Capture path" = Transparent always bypasses the converter. If the input has a signal
+but no frequency lock, "SRC bypassed" warns of slips.
+
+Input and output of each channel have a mute, which acts at once and, for the input,
+in every capture path. The converter's soft mute is a separate switch among its
+functions, as it behaves differently: it fades. The input's records silence, the
 output's transmits silence with the channel status and user data unchanged; it
 doesn't reach a line input that is passed on ("Output sends"), which the page
 points out. They need firmware 12 and a driver with the controls `AES x Capture
@@ -58,7 +74,7 @@ shown and can be left.
 The received channel status and the AES42 status and settings are collapsed
 panels in each channel. The channel status is shown once while both subchannels
 agree, else for left and right; the title only reports what is unusual (no
-signal, consumer format, wrong CRCC, subchannels differ).
+signal, consumer format, wrong CRCC, emphasis, subchannels differ).
 
 "AES42 status and settings" shows the status that an AES42 microphone sends
 in the user bits (AES42 annex D): current state (limiting, overload, mute, gain

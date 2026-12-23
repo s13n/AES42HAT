@@ -181,6 +181,16 @@ form.txch.dirty .dirtyline { visibility: visible; }
 .fold[open] summary::before { content: "▾"; }
 .fold summary h3 { margin: 0; border: 0; padding: 0; }
 .fold > :not(summary) { margin-top: 8px; }
+.fold.locked summary { cursor: default; }
+.fold.locked summary::before, .fold.locked summary h3 { opacity: 0.5; }
+.srcfold dl { grid-template-columns: auto minmax(0, 1fr); }
+.srcfold dt { white-space: nowrap; }
+.volrow { display: flex; align-items: center; gap: 6px; }
+.volrow .side { width: 12px; color: var(--muted); }
+.volrow input[type=range] { flex: 1 1 0; width: 0; min-width: 0; padding: 0; accent-color: var(--ok); }
+.volrow input[type=number] { width: 66px; padding-right: 2px; }
+.vol.linked .volrow[data-side="1"], .vol.linked .side { display: none; }
+.linkrow { display: flex; margin-top: 4px; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .udfold p { margin: 0; }
 .udfold h4 { margin: 12px 0 4px; }
 .udfold .stale { opacity: 0.5; }

@@ -63,6 +63,8 @@ const AES3 = (() => {
       d.format = "consumer (IEC 60958-3)";
       d.audio = b[0] & 2 ? "non-PCM" : "linear PCM";
       d.fs = fs ? khz(fs) : "not indicated";
+      if (!(b[0] & 2)) d.emphasis = {0: "none", 1: T.emphasis["011"]}[bits(b[0], 3, 3)] ?? `reserved (${key(b[0], 3, 3)})`;
+      d.deemphasisRate = [32000, 44100, 48000].includes(fs);
       d.copyright = b[0] & 4 ? "not asserted" : "asserted";
       return d;
     }
@@ -74,6 +76,8 @@ const AES3 = (() => {
     let fs = fs4 || T.fs0hz[key(b[0], 6, 2)] || null;
     if (fs && b[4] & 0x80) fs /= 1.001;
     d.fs = fs ? khz(fs) : "not indicated";
+    // the SRC4392's automatic de-emphasis goes by byte 0, also with x 1/1.001 in byte 4
+    d.deemphasisRate = !fs4 && key(b[0], 6, 2) in T.fs0hz;
     d.chmode = field(b[1], 0, T.chmode);
     d.userbits = field(b[1], 4, T.userbits);
     const aux = key(b[2], 0, 3), wl = key(b[2], 3, 3);
@@ -98,7 +102,8 @@ const AES3 = (() => {
     if (!d) return [["", "—", ""]];
     if (d.empty) return [["Format", "all zero (nothing set or received)", "warn"]];
     if (!d.professional)
-      return [["Format", d.format, "warn"], ["Data", d.audio, ""], ["Sampling freq.", d.fs, ""]];
+      return [["Format", d.format, "warn"], ["Data", d.audio, ""], ["Sampling freq.", d.fs, ""],
+              ...(d.emphasis ? [["Emphasis", d.emphasis, ""]] : [])];
     const r = [
       ["Format", d.format, ""],
       ["Data", d.audio, d.audio === "linear PCM" ? "" : "warn"],
@@ -138,5 +143,5 @@ const AES3 = (() => {
     for (let i = 0; i < 4; i++) b[off + i] = i < s.length ? s.charCodeAt(i) & 0x7f : 0;
   }
 
-  return {decode, rows, crcc, fromHex, toHex, key, options, setField, setAscii, proDefault, ascii};
+  return {decode, rows, crcc, fromHex, toHex, key, options, setField, setAscii, proDefault, ascii, EMPHASIS_50_15: T.emphasis["011"]};
 })();
