@@ -1,0 +1,20 @@
+#!/bin/sh
+# Start the PTP++ daemon on a network interface (default eth0), with hardware
+# timestamping on the MAC and the interface's current IPv4 address.
+# Run by ptppp.service.
+#
+# Options of ptp++daemon: -s steer the PHC, -4 IPv4, -e E2E delay mechanism,
+# -n 1 announce interval 2 s (must match the grandmaster), -g ptp shared
+# memory group, through which Streamer++ connects.
+IFACE=${1:-eth0}
+
+addr=$(ip -4 -o addr show dev "$IFACE" scope global | awk '{ print $4; exit }' | cut -d/ -f1)
+if [ -z "$addr" ]; then
+	echo "$IFACE has no IPv4 address yet"
+	exit 1
+fi
+
+# the setting goes back to the PHY at every boot
+ethtool --set-hwtimestamp-cfg "$IFACE" index 1 qualifier precise || exit 1
+
+exec ptp++daemon -s -4 -e -n 1 -g ptp "$addr"

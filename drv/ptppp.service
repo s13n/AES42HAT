@@ -1,0 +1,20 @@
+# systemd unit for the PTP++ daemon (package ptppp-ptp_stack): receives PTP on
+# eth0 and steers the MAC's PHC (/dev/ptp1), to which aes42hat-ptpd locks the
+# AES42HAT. While eth0 has no IPv4 address, the start is retried every 10 s.
+# Install: copy ptppp-start to /usr/local/sbin and this file to
+# /etc/systemd/system, then: systemctl enable --now ptppp
+# (systemd doesn't allow "+" in unit names.)
+
+[Unit]
+Description=PTP++ daemon
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/sbin/ptppp-start eth0
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

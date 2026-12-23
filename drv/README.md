@@ -10,6 +10,7 @@ locking the card to PTP.
 |------|---------|
 | `snd-soc-aes42hat.c` | the driver (I2C client of the control processor at 0x74, CS2000 at 0x4f) |
 | `aes42hat-ptpd`, `aes42hat-ptpd.service` | PTP servo daemon and its systemd unit |
+| `ptppp-start`, `ptppp.service` | start script and systemd unit for the PTP++ daemon, incl. the MAC timestamping setting |
 | `../dts/AES42HAT.dtso` | device tree overlay: I2S1 as clock consumer, the driver, simple-audio-card |
 
 The driver needs firmware version 5 or later on the control processor
@@ -213,6 +214,12 @@ time.
    ```
 
 2. A PTP daemon that steers the PHC: PTP++ with `-s`, or ptp4l.
+
+   For PTP++, `ptppp.service` does steps 1 and 2 at boot: copy `ptppp-start`
+   to `/usr/local/sbin`, the unit to `/etc/systemd/system`, then `sudo
+   systemctl enable --now ptppp`. It uses eth0 with its current IPv4 address,
+   E2E delay measurement and an announce interval of 2 s; other networks need
+   other options in `ptppp-start`. Log: `journalctl -u ptppp`.
 3. `aes42hat-ptpd`: copy it to `/usr/local/sbin`, the unit to
    `/etc/systemd/system`, then `sudo systemctl enable --now aes42hat-ptpd`.
    It acts only while `Clock Source` is `PTP`, follows rate changes, and
@@ -246,8 +253,6 @@ belongs in the plugin.
   in mode 2 follows these movements; frequency lock tolerates them since then.
 - The clock framework sets GPCLK2 to 47 998 Hz for 48 kHz (apparently without
   the divider's fraction; 96 kHz comes out exact); without `aes42hat-ptpd` the PTP source is then 42 ppm off.
-- Neither the MAC timestamping setting nor a PTP daemon is started at boot
-  yet.
 - Phantom power is restored by `alsactl` at boot; whether that is wanted is
   undecided.
 - The Word Clock source has not been tested with the driver yet.
