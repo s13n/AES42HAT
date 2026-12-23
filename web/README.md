@@ -39,14 +39,20 @@ derived from the settings, not measured.
 but no frequency lock, "SRC bypassed" warns of slips.
 
 "Signal" is the one indicator for the state of an input: green for a good signal that the
-card can synchronize to and measures the phase of; red with "no sync possible" if the
+card can synchronize to and measures the phase of, or one at another sampling rate
+if that is fine (see below); red with "no sync possible" if the
 receiver loses lock or no block without parity or coding errors gets through; amber for
 anything else, which may be usable: occasional errors, invalid samples, slips, or another
-sampling rate than the card's. The problem is named beside it, and errors that are over stay noted
+sampling rate than the card's where it matters. The problem is named beside it, and errors that are over stay noted
 below with their time. While no good block gets through, the received channel status is
 marked as the last good one, and "Mic sync" isn't offered. A wrong CRCC doesn't count
 here; it is shown with the channel status. The errors need firmware 14 and a driver with
 the control `AES x Receive Errors`.
+
+Another sampling rate is fine with "Capture path" = SRC, as the converter handles it, unless
+something needs the input to be synchronous: "Mic sync" is on, the input is the card's
+clock source, or the output sends the receiver output. "Signal" then shows green with the rate.
+With Auto and Transparent it stays amber.
 
 "Mute automatically" mutes the received signal without lock, on data instead of audio, or on
 invalid samples; "Signal" then says "(muted)" with the reason. "non-audio" is also shown

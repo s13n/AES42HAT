@@ -64,20 +64,31 @@ function otherRate(ch) {
   return Math.abs(ctl(`AES ${LETTERS[ch]} Deviation`)?.value?.[0] ?? 0) === 32767 ? "other sampling rate" : "";
 }
 
+// Whether another sampling rate is fine: the user has put the converter in the
+// path, and nothing needs the input to be synchronous, i.e. neither the
+// microphone's synchronization, nor the card's clock, nor the output (Receiver
+// Output passes the samples on without the converter).
+function anyRateFine(ch) {
+  const value = name => ctl(name)?.value?.[0], L = LETTERS[ch], src = ctl("Clock Source");
+  return value(`AES ${L} Capture Path`) === 0 && !value(`AES ${L} Mic Sync Switch`)
+    && src?.items?.[src.value?.[0]] !== `AES ${L}` && value(`AES ${L} Transmit Source`) !== 2;
+}
+
 // One indicator for the state of the input. ok: the card can synchronize to it
-// and measures its phase; bad: it can't, for errors; warn: anything else that
-// is wrong, the signal may be usable all the same.
+// and measures its phase, or it needn't, see anyRateFine(); bad: it can't, for
+// errors; warn: anything else that is wrong, the signal may be usable all the same.
 function signalState(ch) {
   const now = currentErrors(ch), dev = ctl(`AES ${LETTERS[ch]} Deviation`)?.value?.[0];
   const muted = autoMuted(ch), note = Object.values(muted).some(Boolean) ? " (muted)" : "";
   if (!ctl(`AES ${LETTERS[ch]} Signal`)?.value?.[0]) return ["off", "no signal"];
   if (receptionFaulty(ch) || now.includes("lock lost")) return ["bad", `no sync possible: ${now.join(", ")}${note}`];
-  const other = otherRate(ch), problems = [...now, ...(other ? [other] : [])];
+  const other = otherRate(ch), fine = other && anyRateFine(ch);
+  const problems = [...now, ...(other && !fine ? [other] : [])];
   if (muted.nonAudio || isNonAudio(ch)) problems.unshift("non-audio");
   if (muted.invalid && !now.includes("invalid samples")) problems.push("invalid samples");
   if (muted.waiting) problems.push("waiting for channel status");
-  if (!problems.length && dev === -32768) problems.push("phase not measurable");
-  return problems.length ? ["warn", problems.join(", ") + note] : ["ok", "good"];
+  if (!problems.length && !fine && dev === -32768) problems.push("phase not measurable");
+  return problems.length ? ["warn", problems.join(", ") + note] : ["ok", fine ? `good, ${other}` : "good"];
 }
 
 // Why the received signal is muted automatically at the moment. A recording of
@@ -289,7 +300,8 @@ function render(numid, force = false) {
   if (/^AES . Phantom Power Switch$/.test(c.name)) render(ctl(c.name.replace("Power Switch", "Voltage"))?.numid);
   if (/^AES . (Internal Loopback Switch|Frequency Lock|Signal)$/.test(c.name)) render(ctl(`AES ${c.name[4]} SRC Bypass`)?.numid);
   if (/^IEC958 (Right )?Capture Default$/.test(c.name)) { renderRx(c.index); renderSignal(c.index); }
-  if (/^AES . (Deviation|Receive Errors|SRC Input Rate|Auto-Muted|Internal Loopback Switch)$/.test(c.name)) renderSignal(LETTERS.indexOf(c.name[4]));
+  if (/^AES . (Deviation|Receive Errors|SRC Input Rate|Auto-Muted|Internal Loopback Switch|Capture Path|Mic Sync Switch|Transmit Source)$/.test(c.name)) renderSignal(LETTERS.indexOf(c.name[4]));
+  if (/^(Clock Source|Sample Rate)$/.test(c.name)) LETTERS.forEach((_, i) => renderSignal(i));
   if (/^AES . (Signal|Deviation)$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdNone(LETTERS.indexOf(c.name[4]));
   if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);
