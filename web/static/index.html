@@ -104,6 +104,7 @@
     <h3>Microphone (AES42)</h3>
     <dl>
       <dt title="Supplies the AES42 microphone with 10 V. Switching it off resets the microphone to the settings stored in it.">Phantom power</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Phantom Power Switch"><span></span></label></dd>
+      <dt title="Off: phantom power stays off after a restart, in case something other than an AES42 microphone is connected by then. On: it returns to the state in which it was when the system was shut down. Meant for fixed installations.">Restore at boot</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Phantom Restore Switch"><span></span></label></dd>
       <dt title="Measured at the input; 10 V ± 0.5 V is right.">Phantom voltage</dt><dd><output data-ctl="AES $ Phantom Voltage" data-fmt="volt"></output></dd>
       <dt title="How the microphone is controlled. Mode 2: commands as pulses on the phantom power.">Remote control</dt><dd><select data-ctl="AES $ Remote Mode"></select></dd>
       <dt title="Tunes the microphone’s clock to the card’s, by remote control. The microphone must support it and be set to the card’s sampling rate.">Mic sync</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Mic Sync Switch"><span></span></label> <span class="syncnote small"></span></dd>

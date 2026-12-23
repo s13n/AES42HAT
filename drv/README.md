@@ -59,7 +59,8 @@ double, quad speed); capture and playback always run at the same rate.
 | `External Rate` | nominal rate of an AES or word clock source (`none` for Internal and PTP); streams open only at this rate (read only) |
 | `Sample Rate` | nominal rate in effect (read only) |
 | `Clock Locked` | the CS2000 is locked to the clock source; off in holdover (read only) |
-| `AES x Phantom Power Switch` | AES42 phantom power of channel x |
+| `AES x Phantom Power Switch` | AES42 phantom power of channel x; off after boot, see `AES x Phantom Restore Switch` |
+| `AES x Phantom Restore Switch` | `alsactl` may restore phantom power of channel x at boot (default off), see "Phantom power at boot" |
 | `AES x Remote Mode` | `Mode 2` / `Mode 3` remote control |
 | `AES x Mic Sync Switch` | mode 2 synchronization of the microphone |
 | `AES x Signal` | blocks are received, with or without errors (read only) |
@@ -102,7 +103,20 @@ audio (`EBUSY`). PipeWire keeps the card open even when nothing is playing;
 the same with `start` brings it back.
 
 `alsactl store` keeps the settings, including the loopbacks, and they are
-restored at boot.
+restored at boot, except for phantom power.
+
+### Phantom power at boot
+
+The inputs also take ordinary AES3 signals, and an AES3 output without a
+transformer may not tolerate the 10 V. As something else may be connected by
+then, phantom power stays off after boot, even if `alsactl` has saved it as on. For a
+fixed installation, switch `AES x Phantom Restore Switch` on: phantom power of
+that channel is then restored to its saved state. `alsactl` saves the setting at
+shutdown; if the power may simply be cut, run `sudo alsactl store` once.
+
+The driver recognizes the restore by the process name `alsactl`, so an
+`alsactl restore` by hand doesn't switch phantom power on either. Reloading the
+module doesn't reset the controller: phantom power stays as it was.
 
 ## Transmitted channel status
 
@@ -355,13 +369,11 @@ belongs in the plugin.
   in mode 2 follows these movements; frequency lock tolerates them since then.
 - The clock framework sets GPCLK2 to 47 998 Hz for 48 kHz (apparently without
   the divider's fraction; 96 kHz comes out exact); without `aes42hat-ptpd` the PTP source is then 42 ppm off.
-- Phantom power is restored by `alsactl` at boot; whether that is wanted is
-  undecided.
 - The Word Clock source has not been tested with the driver yet.
 - The margin of the SRC bypass at 96 and 192 kHz has not been measured
   (possible with a CMD 42 in pure mode, which runs at 44.1 to 192 kHz).
 - When the card registers again (module reload), `alsactl restore` sets
-  the controls to the saved state, including phantom power.
+  the controls to the saved state (phantom power: see "Phantom power at boot").
 - Reloading the module: never `modprobe -r` while the card is bound. The
   simple card keeps a pointer to the codec's DAI name, which lives in the
   module; after unloading it dangles. Loading the new module then failed to
@@ -369,7 +381,8 @@ belongs in the plugin.
   `snd_soc_find_dai()`, which blocks ASoC until a reboot (both 2026-12-22).
   `sudo ./reload-module.sh` unbinds the card first and binds it again
   afterwards (used successfully
-  2026-12-22). Phantom power is interrupted meanwhile. Unbinding and binding the codec alone (as `aes42hat flash`
+  2026-12-22). Close all programs that use the card first: the script waits for them,
+  and the card is offline meanwhile. Phantom power stays as it was. Unbinding and binding the codec alone (as `aes42hat flash`
   does) is unaffected.
 - The word length in the transmitted channel status for 16-bit playback is
   untested (PipeWire opens the device with 32 bits).

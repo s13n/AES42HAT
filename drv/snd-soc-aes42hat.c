@@ -45,6 +45,9 @@
  * the channel capture its own playback signal. "IEC958 Capture Default" and "IEC958 Playback Default"
  * with index 0..3 are the received and transmitted channel status.
  *
+ * Phantom power stays off after boot, whatever alsactl has saved, unless "AES x Phantom Restore Switch" (default
+ * off, saved by alsactl) is on.
+ *
  * Transmitted channel status: the driver sets it at probe to AES3
  * professional format (no emphasis, two-channel mode, 24 bits) and keeps
  * the sampling frequency (byte 0 bits 6..7 or byte 4 bits 3..7) up to date
@@ -124,6 +127,8 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
+#include <linux/sched.h>
+#include <linux/string.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 #include <sound/asoundef.h>
@@ -310,6 +315,7 @@ struct aes42hat {
 	bool hold_unfit;		/* CS2000 can't lock to the signal: not again with streams */
 	unsigned long lock_time;	/* jiffies when the AES source was locked to */
 	int streams;			/* open substreams */
+	bool ph_restore[AES42HAT_CHANNELS];	/* alsactl may switch phantom power on */
 	bool has_rxpath;		/* firmware with the receive path register */
 	bool has_mute;			/* firmware with the mute register */
 	bool has_src;			/* firmware with the SRC processing registers */
@@ -1060,6 +1066,48 @@ static int aes42hat_mode_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
 	return ctl_mode_update(kctl_hat(kcontrol), PV_CH(pv), bit, on ? bit : 0);
 }
 
+/*
+ * "AES x Phantom Restore Switch": whether alsactl may switch phantom power on.
+ * It restores the saved controls whenever the card registers (udev rule, and
+ * at boot also alsa-restore.service), but the input may meanwhile be connected
+ * to an AES3 output that doesn't tolerate phantom power. ALSA doesn't tell a
+ * restore from any other write, hence the look at the name of the process.
+ * alsactl restores in the order of registration, so this control has to come
+ * before "AES x Phantom Power Switch".
+ */
+static int aes42hat_phrestore_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	uc->value.integer.value[0] =
+		READ_ONCE(kctl_hat(kcontrol)->ph_restore[PV_CH(kcontrol->private_value)]);
+	return 0;
+}
+
+static int aes42hat_phrestore_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	int ch = PV_CH(kcontrol->private_value);
+	bool on = uc->value.integer.value[0], changed;
+
+	mutex_lock(&hat->lock);
+	changed = hat->ph_restore[ch] != on;
+	WRITE_ONCE(hat->ph_restore[ch], on);
+	mutex_unlock(&hat->lock);
+	return changed;
+}
+
+static int aes42hat_phantom_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	struct aes42hat *hat = kctl_hat(kcontrol);
+	int ch = PV_CH(kcontrol->private_value);
+
+	if (uc->value.integer.value[0] && !READ_ONCE(hat->ph_restore[ch]) &&
+	    !strcmp(current->comm, "alsactl")) {
+		dev_info(&hat->ctl->dev, "AES %c: saved phantom power not switched on\n", 'A' + ch);
+		return 0;
+	}
+	return aes42hat_mode_put(kcontrol, uc);
+}
+
 /* "AES x Transmit Source": the external loopback, in the order of the EXTLOOP field */
 static const char * const aes42hat_txsrc_texts[] = {
 	"Playback", "SRC Output", "Receiver Output", "Line Input",
@@ -1534,9 +1582,12 @@ static int aes42hat_iec958_mask_get(struct snd_kcontrol *kcontrol, struct snd_ct
 #define RO_VOLATILE	(SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE)
 
 #define AES42HAT_CHANNEL_CONTROLS(ch, letter)						\
+	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Phantom Restore Switch",	\
+	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_phrestore_get,		\
+	  .put = aes42hat_phrestore_put, .private_value = CH_PV(ch, 0) },		\
 	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Phantom Power Switch",	\
 	  .info = snd_ctl_boolean_mono_info, .get = aes42hat_mode_get,			\
-	  .put = aes42hat_mode_put, .private_value = CH_PV(ch, MODE_PHANTOM) },		\
+	  .put = aes42hat_phantom_put, .private_value = CH_PV(ch, MODE_PHANTOM) },		\
 	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = "AES " letter " Remote Mode",	\
 	  .info = aes42hat_remote_info, .get = aes42hat_mode_get,			\
 	  .put = aes42hat_mode_put, .private_value = CH_PV(ch, MODE_REMOTE3) },		\
