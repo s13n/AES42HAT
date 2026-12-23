@@ -161,6 +161,10 @@ off without: the SRC isn't bit-transparent and adds its group delay. With
 frequency lock:
 
 - the receiver is locked,
+- the input has the card's sampling rate: the deviation is within its range
+  (±327 ppm), and the receiver's estimate of the rate range (RXCKR, SRC4392
+  register 0x13) fits `Sample Rate`. The phase alone would also be steady at
+  half the rate, where the deviation reads 0 ppm,
 - the phase within the frame (0 = received preambles aligned with the
   transmitted ones) is within ±25 % of a frame (AES11),
 - and it moves by at most 1/32 frame from one measurement window to the
@@ -168,8 +172,8 @@ frequency lock:
 
 for 4 successive windows (64 blocks, 256 ms at 48 kHz; a mode 2 microphone
 ends them about every 96 ms). Frequency lock is lost, and the SRC takes over
-again, at the first window without receiver lock, with the phase outside
-±25 %, or with a phase step of more than 1/8 frame. The larger step allowed
+again, at the first window without receiver lock, at another rate, with the
+phase outside ±25 %, or with a phase step of more than 1/8 frame. The larger step allowed
 once locked lets the source follow disturbances of the local clock, such as
 the PTP servo's under CPU load, without switching. Each loss is logged in the
 kernel log with its reason, phase and step. The driver polls the controller

@@ -1292,14 +1292,18 @@ The firmware provides the mechanism only: it switches AOUTS as BYPASS says,
 whatever the state of the input, and reports the measurements. The decision
 when to bypass the SRC is the host's. The intended policy (Linux driver):
 
-- Frequency lock when RXLOCK is set, the phase is valid, its fractional
+- Frequency lock when RXLOCK is set, the input has the local sampling rate
+  (the deviation is valid and not at its limits, and RXCKR in register 0x13
+  fits the local rate: at half the rate, the deviation reads 0 because every
+  other block counts as missed), the phase is valid, its fractional
   part (the phase within a frame, 0 meaning the received preambles coincide
   with the transmitted ones) is within +/-25 % of a frame (AES11), and the
   phase moved by at most 1/32 frame since the previous window, for N = 4
   successive measurement windows. Without the last condition, a source
   still pulling in (a microphone in mode 2) passes through the range slowly
   enough to meet it for a few windows, and the bypass flapped.
-- It is lost at an invalid phase, when RXLOCK goes away, or at the first window
+- It is lost at an invalid phase, when RXLOCK goes away, at another sampling
+  rate, or at the first window
   with the phase outside +/-25 % of a frame or moved by more than 1/8 frame.
   (With the limit of 1/32 frame kept while locked, a disturbance of the local
   clock could cause needless switching.)

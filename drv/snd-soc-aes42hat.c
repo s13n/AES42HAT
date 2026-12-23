@@ -64,8 +64,9 @@
  * SRC4392's sample rate converter always) or Auto (the receiver output
  * directly while the input is synchronous). "AES x Frequency Lock" and
  * "AES x SRC Bypass" (read-only, with change notifications) report the
- * state. Frequency lock: receiver locked, phase within the frame within
- * +/-25 % (AES11) and moving by at most 1/32 frame per measurement window,
+ * state. Frequency lock: input at the sampling rate in effect, receiver
+ * locked, phase within the frame within +/-25 % (AES11) and moving by at
+ * most 1/32 frame per measurement window,
  * for 4 successive windows; kept while the phase stays within that range and
  * moves by at most 1/8 frame per window, each loss is logged. The channels
  * are independent; a switch changes the delay of the channel by the SRC's
@@ -177,12 +178,13 @@ static const unsigned int aes42hat_nominal_rates[] = {
 #define AES42HAT_CHANNELS	4
 
 /*
- * SRC bypass policy: frequency lock while the receiver is locked, the phase
+ * SRC bypass policy: frequency lock while the receiver is locked, the input
+ * has the sampling rate in effect (see aes42hat_rx_same_rate()), the phase
  * within the frame stays within +/-25 % (AES11), and the phase moves by at
  * most 1/32 frame from one window to the next (a source still pulling in
  * passes through the range), for this many successive measurement windows.
- * Lost at the first window without receiver lock, out of range, or with a
- * step of more than 1/8 frame.
+ * Lost at the first window without receiver lock, at another rate, out of
+ * range, or with a step of more than 1/8 frame.
  */
 #define AES42HAT_FLOCK_WINDOWS	4
 #define AES42HAT_FLOCK_RANGE	16384	/* 1/65536 frame: 25 % */
@@ -1403,6 +1405,27 @@ static const struct snd_kcontrol_new aes42hat_iec958_controls[] = {
 /* --- receive path: SRC bypass ------------------------------------------- */
 
 /*
+ * True if the channel's input has the sampling rate in effect; dev is its
+ * deviation from the phase meter. The phase alone doesn't tell: it is also
+ * steady when the rates are in a simple ratio. The deviation is then at its
+ * limit or invalid, except at half the rate: the controller takes every other
+ * block for missed and measures 0 ppm. The receiver's own estimate of the
+ * rate range (RXCKR) covers that case. Returns a negative error if it can't
+ * be read.
+ */
+static int aes42hat_rx_same_rate(struct aes42hat *hat, int ch, s16 dev)
+{
+	int mult;
+
+	if (dev == S16_MIN || abs(dev) == S16_MAX)
+		return 0;
+	mult = src_rxckr_mult(hat, ch);
+	if (mult == -EAGAIN)
+		return 0;	/* not determined */
+	return mult < 0 ? mult : mult == rate_mult(hat->rate);
+}
+
+/*
  * Evaluate a new measurement window of a channel (hat->lock held). Returns a
  * mask of the controls to notify: 1 frequency lock, 2 bypass.
  */
@@ -1411,7 +1434,7 @@ static int aes42hat_rx_eval(struct aes42hat *hat, int ch)
 	struct aes42hat_rx *r = &hat->rx[ch];
 	bool lock = r->freq_lock, want, valid;
 	const char *why = NULL;
-	u8 buf[4], path;
+	u8 buf[6], path;	/* phase and deviation, latched together */
 	int notify = 0, ret;
 	s32 step = 0;
 	u32 phase;
@@ -1445,6 +1468,13 @@ static int aes42hat_rx_eval(struct aes42hat *hat, int ch)
 		why = "phase out of range";
 	else if (abs(step) > (lock ? AES42HAT_FLOCK_HOLD : AES42HAT_FLOCK_STEP))
 		why = "phase step";
+	if (!why) {
+		ret = aes42hat_rx_same_rate(hat, ch, (s16)get_unaligned_le16(&buf[4]));
+		if (ret < 0)
+			return 0;
+		if (!ret)
+			why = "other sampling rate";
+	}
 	if (why)
 		r->good = 0;
 	else if (r->good < AES42HAT_FLOCK_WINDOWS)
