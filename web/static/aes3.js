@@ -34,9 +34,10 @@ const AES3 = (() => {
     const n = Object.keys(table)[0].length, k = key(v, lo, n);
     return k in table ? table[k] : `reserved (${k})`;
   };
+  // 7-bit characters; some sources (e.g. the ATS-2) send odd parity in bit 7
   const ascii = b => {
     let s = "";
-    for (const c of b) { if (!c) break; s += c >= 0x20 && c < 0x7f ? String.fromCharCode(c) : "·"; }
+    for (const x of b) { const c = x & 0x7f; if (!c) break; s += c >= 0x20 && c < 0x7f ? String.fromCharCode(c) : "·"; }
     return s;
   };
   const le32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;

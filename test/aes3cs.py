@@ -75,7 +75,8 @@ def _field(v, lo, table):
 
 
 def _ascii(b):
-    s = bytes(b).split(b"\0", 1)[0]
+    # 7-bit characters; some sources (e.g. the ATS-2) send odd parity in bit 7
+    s = bytes(c & 0x7F for c in b).split(b"\0", 1)[0]
     return "".join(chr(c) if 0x20 <= c < 0x7F else f"\\x{c:02x}" for c in s)
 
 
