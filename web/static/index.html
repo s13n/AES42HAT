@@ -65,8 +65,8 @@
       <dt title="How far the input’s sampling rate is off the card’s, averaged over the last 10 readings. The range ends at ±327.67 ppm.">Deviation</dt><dd><output data-ctl="AES $ Deviation" data-fmt="ppm"></output></dd>
       <dt title="The input runs in step with the card’s clock, at the same sampling rate. It then needs no sample rate conversion.">Frequency lock</dt><dd><output data-ctl="AES $ Frequency Lock" data-fmt="lamp"></output></dd>
       <dt title="The input is recorded directly, without the sample rate converter (SRC). See “Capture path”.">SRC bypassed</dt><dd><output data-ctl="AES $ SRC Bypass" data-fmt="bypass"></output></dd>
+      <dt title="Silences only the recording, at once and with every capture path. The output isn’t affected, even if it sends this input (“Output sends”: SRC, receiver or line input). The microphone isn’t muted either.">Mute</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Capture Switch" data-invert><span></span></label></dd>
       <dt title="SRC: always through the sample rate converter. Auto: directly from the receiver while the input has frequency lock, which keeps the samples unchanged, else through the converter. Transparent: always directly from the receiver; if the input isn’t in step with the card’s clock, samples are repeated or lost.">Capture path</dt><dd><select data-ctl="AES $ Capture Path"></select></dd>
-      <dt title="Record silence on this channel, at once and whatever the capture path. This doesn’t affect the microphone, nor an input passed on to the output.">Mute</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ Capture Switch" data-invert><span></span></label></dd>
     </dl>
 
     <details class="fold srcfold">
@@ -74,9 +74,9 @@
       <dl>
         <dt title="The input’s sampling rate as the converter measures it, in steps of 1/2048 of the card’s rate">Input rate</dt><dd><output data-ctl="AES $ SRC Input Rate" data-fmt="hz"></output></dd>
         <dt title="Level of the recording. It can only be lowered. When the capture path is changed, the recording is back at full level at once.">Volume</dt><dd class="vol"><div class="volrow" data-side="0"><span class="side">L</span><input type="range" min="0" max="255" aria-label="Volume L"><input type="number" min="-127.5" max="0" step="0.5" aria-label="Volume L in dB"> dB</div><div class="volrow" data-side="1"><span class="side">R</span><input type="range" min="0" max="255" aria-label="Volume R"><input type="number" min="-127.5" max="0" step="0.5" aria-label="Volume R in dB"> dB</div><div class="linkrow" title="Set left and right together"><label class="switch"><input type="checkbox" class="vollink" aria-label="Left and right linked"><span></span></label> linked</div></dd>
-        <dt title="Fades the converter’s output to silence, and back to the volume set. The mute under “Input” cuts it off at once instead.">Soft mute</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ SRC Capture Switch" data-invert><span></span></label></dd>
+        <dt title="Fades the converter’s output to silence, and back to the volume set. This also silences the output if it sends the SRC output. The mute under “Input” only affects the recording, and acts at once.">Soft mute</dt><dd><label class="switch"><input type="checkbox" data-ctl="AES $ SRC Capture Switch" data-invert><span></span></label></dd>
         <dt title="Removes a 50/15 µs pre-emphasis. Automatic: if the input’s channel status indicates it, at 32, 44.1 or 48 kHz. The fixed settings are for an input at that rate that doesn’t indicate it.">De-emphasis</dt><dd><select data-ctl="AES $ De-Emphasis"></select></dd>
-        <dt title="Word length of the recorded samples. Shorter ones are dithered.">Word length</dt><dd><select data-ctl="AES $ SRC Word Length"></select></dd>
+        <dt title="Word length at the output of the sample rate converter. It is reduced to 20, 18 or 16 bits with dither.">Word length</dt><dd><select data-ctl="AES $ SRC Word Length"></select></dd>
         <dt title="Samples the converter buffers ahead. Fewer shorten its delay, but leave less reserve when the rate varies.">Filter delay</dt><dd><select data-ctl="AES $ SRC Filter Delay"></select></dd>
       </dl>
     </details>
