@@ -38,7 +38,7 @@ REG_RCLKMEAS = 0x20     # RCLK measurement: write gate (10 ms), read status; res
 MEAS_BUSY, MEAS_VALID, MEAS_NOSIGNAL, MEAS_TOOSLOW = 0x80, 0x40, 0x20, 0x10
 FTM_RATE = 7.5e6        # nominal FTM0 count rate (FRO, +/-1 %)
 ADDR_CS2000 = 0x4F      # clock synthesizer
-CS2000_DEVCTRL = 0x02   # bit 7 Unlock (sticky until read)
+CS2000_DEVCTRL = 0x02   # bit 7 Unlock (sticky until read), 0 ClkOutDis (MCLK comes from the Pi)
 CS2000_DEVCFG1 = 0x03   # bits 7..5 RModSel, 4..3 RSel, 2..1 AuxOutSrc (0 RefClk, 1 CLK_IN), 0 EnDevCfg1
 CS2000_DEVCFG2 = 0x04   # bits 2..1 LockClk, 0 FracNSrc
 CS2000_GLOBAL = 0x05    # bit 3 Freeze, bit 0 EnDevCfg2
@@ -1192,11 +1192,16 @@ def cmd_lock(hat, args):
                          + (", falls back to the reference without CLK_IN" if state["auto"] else ""))
         unlock = cs2000_read(hat, CS2000_DEVCTRL)[0] & 0x80 and cs2000_read(hat, CS2000_DEVCTRL)[0] & 0x80
         lines.append("PLL unlocked" if unlock else "PLL locked")
-        emit(args, {"hybrid": state["hybrid"], "auto": state["auto"],
+        clkout = not cs2000_read(hat, CS2000_DEVCTRL)[0] & 0x01
+        if not clkout:
+            lines.append("CLK_OUT off: MCLK doesn't come from the CS2000")
+        emit(args, {"hybrid": state["hybrid"], "auto": state["auto"], "clkout": clkout,
                     "mclk_static": float(state["mclk_static"]),
                     "clkin_ratio": float(state["clkin_ratio"]), "bw": state["bw"],
                     "locked": not unlock}, lines)
         return
+    if not args.dry_run and cs2000_read(hat, CS2000_DEVCTRL)[0] & 0x01:
+        raise Error("CLK_OUT of the CS2000 is off, MCLK comes from the Pi (driver parameter host_mclk)")
     # Target master clock: from --fs, else the present static one, snapped
     if args.fs:
         mclk, mult = mclk_for(args.fs)

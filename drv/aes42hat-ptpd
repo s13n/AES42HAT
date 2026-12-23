@@ -1,34 +1,40 @@
 #!/usr/bin/python3
 """aes42hat-ptpd: lock the AES42HAT to PTP time.
 
-With the mixer control "Clock Source" at "PTP", the driver lets the Pi's
-GPCLK2 drive RCLK at the sampling rate and locks the clock synthesizer to it.
-This daemon steers GPCLK2 so that the transmit blocks line up with the PTP
-time grid:
+With the mixer control "Clock Source" at "PTP", the transmit clock comes from
+the Pi. "Master Clock" tells how: with "Host", the audio PLL of the RP1 makes
+MCLK itself; with "CS2000", GPCLK2 drives RCLK at the sampling rate and the
+driver locks the clock synthesizer to it. This daemon steers the PLL or GPCLK2
+so that the transmit blocks line up with the PTP time grid:
 
   PTP daemon (ptp4l, or PTP++ with -s) steers the PHC (--phc, default the
   MAC's /dev/ptp1) -> BLS edges (GPIO13, fs/192), timestamped by the kernel
   in CLOCK_REALTIME, mapped into PHC time (PTP_SYS_OFFSET_EXTENDED, 10 Hz,
   robust line fit over 3 s) -> phase error = median position of the edges
   on the grid of whole blocks since the PTP epoch -> PI controller (time
-  constant --tau, pull-in limited to 50 ppm) -> fractional divider of GPCLK2
-  (RP1, 16 fraction bits, written through /dev/mem).
+  constant --tau, pull-in limited to 50 ppm) -> feedback fraction of the audio
+  PLL (24 bits) or fractional divider of GPCLK2 (16 bits), written through
+  /dev/mem. Setting the PLL's rate through the clock framework would
+  disturb MCLK each time.
 
-The nominal divider comes from the clock framework (parent rate / nominal
-sampling rate from the mixer control "Sample Rate"), so a rate change by an
-application is followed. The daemon only acts while "Clock Source" is PTP;
-when it stops it restores the nominal divider. Runs as root.
+The nominal setting comes from the clock framework (the PLL's rate as set by the
+driver, or parent rate / nominal sampling rate from the mixer control "Sample
+Rate"), so a rate change by an application is followed. The daemon only acts
+while "Clock Source" is PTP; when it stops it restores the nominal setting.
+Runs as root.
 
 Measured on a CM5 (2026-12-21): pull-in from 1.4 ms in about 50 s, then
-about 0.2 us rms phase error against PTP time (the servo's own view).
+about 0.2 us rms phase error against PTP time (the servo's own view); with the
+audio PLL about the same (2026-12-23, 48 kHz).
 """
 
 import argparse, fcntl, mmap, os, re, signal, statistics, struct, subprocess, sys, threading, time
 
-# RP1 clocks block (/dev/mem), GPCLK2 registers, see drivers/clk/clk-rp1.c
+# RP1 clocks block (/dev/mem), registers of GPCLK2 and the audio PLL, see drivers/clk/clk-rp1.c
 RP1_CLOCKS = 0x1f00018000
 GP2_DIV_INT, GP2_DIV_FRAC = 0x198, 0x19c
-CLK_DEBUGFS = '/sys/kernel/debug/clk/clk_gp2'
+PLL_AUDIO_FBDIV_INT, PLL_AUDIO_FBDIV_FRAC = 0xc008, 0xc00c
+CLK_DEBUGFS = '/sys/kernel/debug/clk'
 
 # PTP_SYS_OFFSET_EXTENDED: _IOWR('=', 9, struct ptp_sys_offset_extended), 25 x 3 ptp_clock_time
 PTP_SZ = 16 + 25 * 3 * 16
@@ -43,27 +49,56 @@ def log(*a):
     print(*a, flush=True)
 
 
-class Gpclk2:
-    """Fractional divider of RP1 GPCLK2."""
+def clk_rate(name):
+    with open(f'{CLK_DEBUGFS}/{name}/clk_rate') as f:
+        return int(f.read())
+
+
+class Actuator:
+    """A clock of the RP1: nominal(rate) takes over the setting for a sampling
+    rate, set(y) sets the fractional frequency offset y from it."""
     def __init__(self):
         fd = os.open('/dev/mem', os.O_RDWR | os.O_SYNC)
-        self.m = mmap.mmap(fd, 0x1000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=RP1_CLOCKS)
+        self.m = mmap.mmap(fd, 0x10000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=RP1_CLOCKS)
         os.close(fd)
 
-    def set_div(self, div):
-        i = int(div)
-        f = round((div - i) * 65536)
-        if f == 65536:
-            i, f = i + 1, 0
-        struct.pack_into('<I', self.m, GP2_DIV_INT, i)
-        struct.pack_into('<I', self.m, GP2_DIV_FRAC, f << 16)
+    def rd(self, reg):
+        return struct.unpack_from('<I', self.m, reg)[0]
 
-    @staticmethod
-    def parent_rate():
-        with open(CLK_DEBUGFS + '/clk_parent') as f:
+    def wr(self, reg, val):
+        struct.pack_into('<I', self.m, reg, val)
+
+
+class Gpclk2(Actuator):
+    """Fractional divider of GPCLK2, which drives RCLK."""
+    def nominal(self, rate):
+        with open(f'{CLK_DEBUGFS}/clk_gp2/clk_parent') as f:
             parent = f.read().split()[0]
-        with open(f'/sys/kernel/debug/clk/{parent}/clk_rate') as f:
-            return int(f.read())
+        self.div = clk_rate(parent) / rate
+        return f'GPCLK2, nominal divider {self.div:.6f}'
+
+    def set(self, y):
+        n = round(self.div / (1 + y) * 65536)
+        self.wr(GP2_DIV_INT, n >> 16)
+        self.wr(GP2_DIV_FRAC, (n & 0xffff) << 16)
+
+
+class AudioPll(Actuator):
+    """Feedback divider of the audio PLL, from which GPCLK0 makes MCLK. The
+    clock framework's rate is the one the driver has set, whatever the
+    registers say."""
+    def nominal(self, rate):
+        self.fbdiv = clk_rate('pll_audio_core') / clk_rate('xosc')
+        return f'audio PLL, nominal feedback divider {self.fbdiv:.6f}'
+
+    def set(self, y):
+        n = round(self.fbdiv * (1 + y) * (1 << 24))
+        # Only the fraction can change without a disturbance. Another integer
+        # part means that the driver has just set up another rate.
+        if n >> 24 != self.rd(PLL_AUDIO_FBDIV_INT):
+            log('audio PLL: unexpected feedback divider, not steered')
+            return
+        self.wr(PLL_AUDIO_FBDIV_FRAC, n & 0xffffff)
 
 
 class Mixer:
@@ -136,7 +171,8 @@ class Servo:
         self.args = args
         w = 2 * 3.141592653589793 / args.tau
         self.kp, self.ki = 2 * args.zeta * w, w * w     # error in s -> fractional frequency
-        self.gp = Gpclk2()
+        self.actuators = {'CS2000': Gpclk2(), 'Host': AudioPll()}
+        self.act = None
         self.mixer = Mixer(args.card)
         self.fd = os.open(args.phc, os.O_RDONLY)
         self.edges = Edges(args.bls)
@@ -144,14 +180,14 @@ class Servo:
         self.pts = []
         self.active = False
         self.rate = None
-        self.div0 = None
         self.integ = None
         self.errs = []
         self.ptp_item = None
+        self.mclk_items = None
 
     def restore(self):
-        if self.active and self.div0:
-            self.gp.set_div(self.div0)
+        if self.active:
+            self.act.set(0)
 
     def rate_hz(self):
         """'Sample Rate' in Hz: an enum such as '48 kHz' (driver of 2026-12-22
@@ -165,8 +201,17 @@ class Servo:
         m = re.fullmatch(r'([\d.]+) kHz', items.get(v, ''))
         return round(float(m.group(1)) * 1000) if m else 0
 
+    def master_clock(self):
+        """The clock to steer; a driver without 'Master Clock' only knows the CS2000."""
+        v = self.mixer.get('Master Clock')
+        if not isinstance(v, int):
+            return self.actuators['CS2000']
+        if self.mclk_items is None:
+            self.mclk_items = self.mixer.items('Master Clock')
+        return self.actuators[self.mclk_items.get(v, 'CS2000')]
+
     def check_mode(self):
-        """Follow Clock Source and Sample Rate; (re)start the loop when needed."""
+        """Follow Clock Source, Master Clock and Sample Rate; (re)start the loop when needed."""
         if self.ptp_item is None:
             items = self.mixer.items('Clock Source')
             self.ptp_item = next((i for i, t in items.items() if t == 'PTP'), -1)
@@ -175,13 +220,14 @@ class Servo:
         src = self.mixer.get('Clock Source')
         rate = self.rate_hz()
         active = src == self.ptp_item and isinstance(rate, int) and rate > 0
-        if active and (not self.active or rate != self.rate):
-            self.rate = rate
-            self.div0 = Gpclk2.parent_rate() / rate
+        act = self.master_clock() if active else self.act
+        if active and (not self.active or rate != self.rate or act is not self.act):
+            self.rate, self.act = rate, act
+            nominal = act.nominal(rate)
             self.integ = None
-            self.gp.set_div(self.div0)          # from the nominal divider, whatever was set before
+            act.set(0)                          # from the nominal setting, whatever was set before
             self.edges.take()
-            log(f'PTP clock source active: {rate} Hz, nominal divider {self.div0:.6f}')
+            log(f'PTP clock source active: {rate} Hz, {nominal}')
         elif not active and self.active:
             log('PTP clock source inactive')
         self.active = active
@@ -222,7 +268,7 @@ class Servo:
         if p == self.kp * err:                  # no integration while the pull-in is limited
             self.integ += self.ki * err
         y = max(-CORR_LIMIT, min(CORR_LIMIT, p + self.integ))
-        self.gp.set_div(self.div0 / (1 + y))
+        self.act.set(y)
         self.errs.append(err)
         if self.args.verbose:
             log(f'err {err * 1e9:+.0f} ns  corr {y * 1e6:+.4f} ppm')

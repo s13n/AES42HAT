@@ -8,7 +8,9 @@
 // The codec driver drv/snd-soc-aes42hat talks to the HAT's control
 // processor (I2C 0x74), which configures the SRC4392 transceivers, and drives
 // the clock synthesizer (I2C 0x4f): hw_params sets the sampling rate,
-// 32..216 kHz. One PCM device plays and captures, 2..8 channels.
+// 32..216 kHz. One PCM device plays and captures, 2..8 channels. For the
+// clock sources Internal and PTP, it makes the master clock with the RP1's
+// audio PLL instead (GPCLK0 on GPIO4).
 
 /dts-v1/;
 /plugin/;
@@ -38,6 +40,21 @@
             aes42hat_rclk_gpclk: aes42hat_rclk_gpclk {
                 function = "gpclk2";
                 pins = "gpio6";
+                bias-disable;
+            };
+
+            // MCLK pin GPIO4: an input while the clock synthesizer drives
+            // MCLK, GPCLK0 for the master clock from the Pi. There is no
+            // series resistor: the driver makes sure that only one drives.
+            aes42hat_mclk_in: aes42hat_mclk_in {
+                function = "gpio";
+                pins = "gpio4";
+                bias-pull-down;
+            };
+
+            aes42hat_mclk_gpclk: aes42hat_mclk_gpclk {
+                function = "gpclk0";
+                pins = "gpio4";
                 bias-disable;
             };
         };
@@ -71,14 +88,22 @@
                 // Word clock input enable ~WIEN: GPIO5, low = enabled
                 // (flag 1 = GPIO_ACTIVE_LOW); for Clock Source = Word Clock.
                 wien-gpios = <&gpio 5 1>;
-                // GPCLK2 drives RCLK for Clock Source = PTP
-                // (RP1_CLK_GP2 = 35 in dt-bindings/clock/rp1.h).
-                clocks = <&rp1_clocks 35>;
-                clock-names = "gpclk";
-                // own state names: ASoC selects "default" whenever a stream opens
-                pinctrl-names = "rclk-in", "rclk-gpclk";
-                pinctrl-0 = <&aes42hat_rclk_in>;
-                pinctrl-1 = <&aes42hat_rclk_gpclk>;
+                // gpclk: GPCLK2, drives RCLK for Clock Source = PTP if MCLK
+                // comes from the clock synthesizer.
+                // mclk, mclk-i2s, mclk-pll: MCLK from the Pi, i.e. GPCLK0,
+                // its parent clk_i2s and the VCO of the audio PLL. Without
+                // these three, MCLK always comes from the synthesizer.
+                // (RP1_CLK_GP2 = 35, RP1_CLK_GP0 = 33, RP1_CLK_I2S = 21,
+                // RP1_PLL_AUDIO_CORE = 1 in dt-bindings/clock/rp1.h)
+                clocks = <&rp1_clocks 35>, <&rp1_clocks 33>,
+                         <&rp1_clocks 21>, <&rp1_clocks 1>;
+                clock-names = "gpclk", "mclk", "mclk-i2s", "mclk-pll";
+                // own state names: ASoC selects "default" whenever a stream
+                // opens. Every state covers both pins.
+                pinctrl-names = "rclk-in", "rclk-gpclk", "mclk-gpclk";
+                pinctrl-0 = <&aes42hat_rclk_in &aes42hat_mclk_in>;
+                pinctrl-1 = <&aes42hat_rclk_gpclk &aes42hat_mclk_in>;
+                pinctrl-2 = <&aes42hat_rclk_in &aes42hat_mclk_gpclk>;
                 #sound-dai-cells = <0>;
                 status = "okay";
             };

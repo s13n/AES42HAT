@@ -193,7 +193,9 @@ Raspberry Pi. It produces two output clocks:
   driven from this clock, and operated in slave mode. The MCLK signal connects
   to pin 7 of the HAT interface. This allows the Raspberry Pi to supply the
   audio master clock instead of the clock synthesizer. The clock synthesizer's
-  output must be switched off in this case (if it is fitted).
+  output must be switched off in this case (if it is fitted). The Linux driver
+  does this on the Raspberry Pi 5 when no external clock is to be followed, see
+  "Master clock" in `drv/README.md`.
 - The ACLK signal is typically driven by the 10 MHz reference clock signal. It
   can be used in the AES3 receivers as a reference signal for measuring incoming
   sampling rates.

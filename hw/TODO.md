@@ -30,7 +30,16 @@ State: 2026-12-23.
     15.6 Hz (datasheet: 50 Hz);
   - Unlock indicator when CLK_IN is missing or unsuitable. CS2000: still
     reports "locked" below its lower limit, and with CLK_IN missing while it
-    falls back to the static ratio.
+    falls back to the static ratio;
+  - jitter and spectrum of MCLK, against the CS2000 and the Pi's audio PLL, see
+    "Master clock from the Pi" below;
+  - the external 10 MHz reference, see the next point.
+- **TODO: external 10 MHz reference.** Only the synthesizer can use the 10 MHz input.
+  Since the driver takes MCLK from the Pi with `Clock Source` = `Internal`, the
+  input has no effect there by default, without any notice; it takes the module parameter
+  `host_mclk=0`. Revisit this with a CS2500: whether the input is still needed, and if so,
+  whether it becomes a clock source of its own (e.g. `10 MHz Reference`), which
+  always uses the synthesizer.
 - **TODO: phase drift in hybrid mode.** Repeat this with a CS2500 to see if the
   problem persists. Locked to an AES input (RXCKO of A, source ATS-2, 48 kHz), the
   CS2000's MCLK sometimes runs slightly faster than the exact ratio:
@@ -41,6 +50,7 @@ State: 2026-12-23.
   | 2026-12-21, afternoon | /8 | +0.0001 ±0.0002 ppm over 5 minutes, i.e. phase-locked |
   | 2026-12-21, afternoon | /1, /2, /4 | +0.015..+0.03 ppm |
   | 2026-12-23 | /1, /2, /4, /8 | mostly +0.1..+0.5 ppm, in irregular steps, always in the same direction |
+  | 2026-12-23, evening, source CMD 42 at 192 kHz | /8 | +1.8..+2.2 ppm, with the driver before and after the change of the master clock |
 
   What makes the difference is unknown; on 2026-12-23, the ATS-2 marked its samples as
   invalid, with its jitter switched off. So first repeat the measurement of 2026-12-21
@@ -56,6 +66,88 @@ State: 2026-12-23.
   - If it persists: put GPCLK2 on RCLK also for AES sources, and steer it by the
     phase of the AES input, as `aes42hat-ptpd` does for PTP.
 - **THAT7200** as a further option, if it is ever released.
+
+### Master clock from the Pi
+
+Measured on 2026-12-23 on a CM5, rev 0.2: MCLK 24.576 MHz from the RP1 through GPCLK0
+(GPIO4), with CLK_OUT of the CS2000 off. Jitter of MCLK on the TDS7104, rms, from
+records of 4 and 40 ms (period jitter: 100 µs), two each:
+
+| MCLK from | 60..700 Hz | 0.7..10 kHz | 10..100 kHz | 0.1..1.4 MHz | period |
+|---|---|---|---|---|---|
+| CS2000, from the crystal | 16 ps | 12..13 ps | 71..80 ps | 181..186 ps | 195 ps |
+| CS2000, locked to GPCLK2 (PTP) | 14..18 ps | 11..14 ps | 72..78 ps | 181..183 ps | 190 ps |
+| audio PLL, VCO 1573 MHz | 3 ps | 3..8 ps | 17..26 ps | 34 ps | 215..224 ps |
+| the same, steered to PTP | 3..4 ps | 3..7 ps | 15..25 ps | 34 ps | 222 ps |
+| audio PLL, VCO 1622 MHz (used by the driver) | 4 ps | 3..9 ps | 22..33 ps | 40 ps | 223..228 ps |
+| audio PLL, VCO 811 MHz (choice of the clock driver) | 5 ps | 8..12 ps | 29..38 ps | 79..81 ps | 173..177 ps |
+| `pll_sys`, fractional divider 8.138 | 3 ps | 3..12 ps | 42..98 ps | 184 ps | 1510 ps |
+
+The period jitter of about 200 ps is probably mostly noise of the scope, which may also
+limit the other values of the PLL.
+
+The spectrum matters more than the sum, since lines are more audible than noise. A clock
+at the sampling rate takes every 512th edge, so lines above the audio band fold into it.
+Levels are the sidebands of a full-scale tone of 20 kHz:
+
+- **CS2000:** noise floor 150 fs/√Hz up to 24 kHz, about 1100 fs/√Hz when sampled at 48 kHz.
+  Lines of 20..30 ps near 340 and 847 kHz, which move with the ratio (−116..−111 dB).
+- **Audio PLL:** 72..84 fs/√Hz (1573 and 1622 MHz), 180..250 fs/√Hz when sampled at 48 kHz;
+  no line of its own above −120 dB, also while it is steered.
+- **Fractional divider:** a line of 1.1 ns at 3.39 MHz, which folds to about 16 kHz (−80 dB).
+  Not suitable for audio.
+
+Audio was bit-exact on 8 channels over the internal loopback at 44.1, 48, 96 and 192 kHz
+(runs of 4..12 s), also during a step of 50 ppm and while steering to PTP. The phase error
+against PTP is the same as with the CS2000 (284 ns rms in 60 s, against 242..312 ns), so
+probably the timestamps of BLS limit it, not the clock.
+
+Still open: jitter with CPU, network and I2S load, at 22.5792 and 16.384 MHz and on
+the AES outputs; wander below 60 Hz; a second board; the same comparison for the
+CS2500. For the next revision:
+
+- **Series resistors** at CLK_OUT and GPIO4, or a multiplexer: today only the software
+  keeps the two outputs from driving against each other.
+- The synthesizer might be dispensable, see the next section.
+
+### Omitting the clock synthesizer (idea)
+
+If the external 10 MHz reference isn't needed, a future version could do without the
+synthesizer: the controller does all phase comparisons, and a program on the host
+steers the audio PLL that makes MCLK, also when one of the AES inputs is the clock source.
+`aes42hat-ptpd` does this for PTP already, except that the Pi takes the
+timestamps there. Nothing of this is tested for AES inputs yet.
+
+In favour:
+
+- The controller already measures the phase of every AES input against the transmitted
+  signal, relative to MCLK.
+- The PLL has less jitter than the CS2000, and it can be steered during operation in
+  steps of 0.002..0.004 ppm without a disturbance.
+- The loop is under our control: bandwidth, holdover, and an exact ratio, i.e. no "Phase drift
+  in hybrid mode" as long as the servo holds the phase.
+- RXCKO → RCLK is no longer needed, nor is GPCLK2.
+
+To be solved:
+
+- **Word clock input:** the controller has to measure its phase, too. RCLK could go to
+  `CLKIN` directly instead of through the synthesizer's AUX_OUT; this gives the
+  frequency today, but no phase. See "PPS input for the controller" for a capture input.
+- **ACLK:** it comes from AUX_OUT. To be checked: whether anything else needs it.
+- **Jitter tolerance and bandwidth** of a servo that runs on the host at about one
+  correction per measurement, with real sources, and its behaviour under CPU load.
+- **Start:** without MCLK, the receivers have no reference. MCLK is only there once
+  the driver runs, and the servo must be able to pull in from there.
+- **Other hosts:** it takes a host with a finely adjustable, clean clock on GPIO4. The Pi 4
+  and older are untested in this respect.
+- **Standalone operation without a Pi:** the configuration "power supply and
+  synchronizer" (see below) needs a local clock. Without the synthesizer, at least an audio
+  crystal oscillator would be needed for it.
+
+It can be tried on rev 0.2 without a change to the board: extend the servo to use the
+controller's phase of an AES input as its error signal, with `Master Clock` = `Host`, and
+compare with the CS2000 locked to the same input. If that works, the synthesizer can become
+an option that is only fitted for the 10 MHz reference and other hosts.
 
 ## PPS input for the controller (not decided)
 

@@ -3,8 +3,9 @@
  * ASoC codec driver for the AES42HAT: 8 channels of AES3/AES42 in and out.
  *
  * The HAT's control processor (I2C 0x74, "board control") configures the
- * four SRC4392 transceivers; the clock synthesizer CS2000 (I2C 0x4f)
- * produces MCLK, from which the HAT derives the I2S bit and word clocks.
+ * four SRC4392 transceivers. MCLK, from which the HAT derives the I2S bit
+ * and word clocks, comes from the clock synthesizer CS2000 (I2C 0x4f) or,
+ * with the sources Internal and PTP on a Pi 5, from the host (see below).
  * The HAT is clock provider on the I2S bus, the host is consumer.
  *
  * MCLK is 512, 256 or 128 times the sampling rate (single, double, quad
@@ -15,21 +16,33 @@
  * rates: the actual rate follows the clock source.
  *
  * The mixer control "Clock Source" selects the clock source:
- * - Internal: the CS2000 synthesizes MCLK from its 10 MHz reference;
- *   hw_params sets the sampling rate.
+ * - Internal: MCLK comes from the host, else the CS2000 synthesizes it from
+ *   its 10 MHz reference; hw_params sets the sampling rate.
  * - AES A..D: the recovered clock (RXCKO, divided by 8) of the channel's
  *   receiver drives RCLK, the CS2000's CLK_IN, and the CS2000 locks MCLK to
  *   it (hybrid PLL mode); falls back to the reference without CLK_IN.
  * - Word Clock: the word clock input J94 drives RCLK (wien-gpios).
- * - PTP: the host clock "gpclk" (GPCLK2 on GPIO6 of the Pi, pin states
- *   "rclk-in" and "rclk-gpclk") drives RCLK at the sampling rate, the CS2000 locks
- *   to it; the application chooses the rate, as with Internal, and the user
- *   space servo aes42hat-ptpd steers the host clock to PTP time.
+ * - PTP: MCLK comes from the host, else the host clock "gpclk" (GPCLK2 on
+ *   GPIO6 of the Pi, pin state "rclk-gpclk") drives RCLK at the sampling rate
+ *   and the CS2000 locks to it; the application chooses the rate, as with
+ *   Internal, and the user space servo aes42hat-ptpd steers the host's audio
+ *   PLL or GPCLK2 to PTP time.
  * With AES or word clock the sampling rate is the nominal rate nearest to
  * the received one (within 4 %), and streams can only open at that rate.
  * The source can't change while a stream is open. "External Rate" shows
  * the nominal rate of an AES or word clock source (else "none"), "Sample
- * Rate" the nominal rate in effect; both are read-only enums ("48 kHz"), "Clock Locked" the lock state of the CS2000.
+ * Rate" the nominal rate in effect; both are read-only enums ("48 kHz"), "Clock Locked" the lock state of the CS2000
+ * (always on with MCLK from the host).
+ *
+ * MCLK from the host (RP1 of the Pi 5 / CM5): the audio PLL, through clk_i2s
+ * and GPCLK0 on GPIO4, all with integer dividers. It has less jitter than the
+ * CS2000, but can't lock to RCLK, so AES and word clock sources stay with the
+ * CS2000. Needs the clocks "mclk" (GPCLK0), "mclk-i2s" (clk_i2s) and "mclk-pll"
+ * (the PLL's VCO) and the pin state "mclk-gpclk"; without them, if clk_i2s
+ * is in use, or with the module parameter host_mclk=0, MCLK comes from the
+ * CS2000. "Master Clock" shows which one it is. CLK_OUT of the CS2000
+ * and GPIO4 are connected without a series resistor: only one of them may
+ * drive, see aes42hat_host_mclk_on() and _off(). AUX_OUT (ACLK) stays on.
  *
  * Per channel A..D: "AES x Phantom Power Switch", "AES x Remote Mode"
  * (AES42 mode 2 or 3), "AES x Mic Sync Switch" (mode 2 PLL), and read-only
@@ -119,6 +132,7 @@
 
 #include <linux/bitrev.h>
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
@@ -212,14 +226,21 @@
 #define CS2000_FUNC2		0x17	/* bit 4 ClkOutUnl, bit 3 LFRatioCfg (12.20) */
 #define CS2000_FUNC3		0x1e	/* bits 6..4 ClkIn_BW */
 #define CS2000_UNLOCK		0x80
+#define CS2000_CLKOUT_DIS	0x01	/* CLK_OUT (MCLK) high impedance; bit 1: the same for AUX_OUT */
 #define CS2000_AUX_REF		0x00	/* AuxOutSrc: reference (ACLK for the controller) */
 #define CS2000_AUX_CLKIN	0x02	/* AuxOutSrc: CLK_IN, for measuring RCLK */
 
 #define AES42HAT_REF_HZ		10000000	/* CS2000 timing reference (crystal or 10 MHz input) */
+#define AES42HAT_XOSC_HZ	50000000	/* crystal of the RP1, first parent of GPCLK0 */
+#define AES42HAT_I2SCLK_MAX	50000000	/* limit of the RP1's clk_i2s */
 #define AES42HAT_RATE_MIN	32000
 #define AES42HAT_RATE_MAX	216000		/* SRC4392: MCLK at most 27.7 MHz, 128 fs */
 #define AES42HAT_RXCKOD		8		/* RXCKO divider for AES sources: phase-exact lock */
 #define AES42HAT_SNAP_PPM	40000		/* nominal rate window, 4 % */
+
+static bool host_mclk = true;
+module_param(host_mclk, bool, 0644);
+MODULE_PARM_DESC(host_mclk, "MCLK from the host's audio PLL for Internal and PTP, if available; from the next clock setup on (default: true)");
 
 enum aes42hat_source {
 	SRC_INTERNAL, SRC_AES_A, SRC_AES_B, SRC_AES_C, SRC_AES_D, SRC_WORDCLOCK, SRC_PTP,
@@ -300,9 +321,13 @@ struct aes42hat {
 	struct gpio_desc *reset;	/* control processor reset, optional */
 	struct gpio_desc *wien;		/* word clock input enable, optional */
 	struct clk *gpclk;		/* host clock that can drive RCLK (PTP), optional */
-	struct pinctrl *pinctrl;	/* RCLK pin of the host: input or gpclk */
-	struct pinctrl_state *pins_default, *pins_gpclk;
+	struct clk *mclk_gp;		/* host clock that can drive MCLK (GPCLK0), optional */
+	struct clk *mclk_i2s, *mclk_pll;	/* its parent, and the VCO of the audio PLL */
+	/* RCLK and MCLK pins of the host: both inputs, gpclk on RCLK, mclk_gp on MCLK */
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *pins_default, *pins_gpclk, *pins_mclk;
 	bool gpclk_on;			/* gpclk enabled and driving RCLK */
+	bool mclk_on;			/* mclk_gp enabled and driving MCLK, CLK_OUT of the CS2000 off */
 	struct mutex lock;		/* serializes clock changes */
 	unsigned int rate;		/* nominal sampling rate in effect */
 	unsigned int mclk;		/* nominal MCLK in effect, Hz, 0 = unknown */
@@ -501,6 +526,22 @@ static int cs2000_locked(struct aes42hat *hat)
 	return !(b & CS2000_UNLOCK);
 }
 
+/*
+ * Switch CLK_OUT, the CS2000's driver of MCLK; AUX_OUT stays on. Reads back,
+ * since the host may only drive MCLK when CLK_OUT is off for certain.
+ */
+static int cs2000_output(struct aes42hat *hat, bool on)
+{
+	int ret = cs2000_write(hat, CS2000_DEVCTRL, on ? 0 : CS2000_CLKOUT_DIS);
+
+	if (ret)
+		return ret;
+	ret = i2c_smbus_read_byte_data(hat->cs2000, CS2000_DEVCTRL);
+	if (ret < 0)
+		return ret;
+	return !(ret & CS2000_CLKOUT_DIS) == on ? 0 : -EIO;
+}
+
 /* Lock times: from the reference 1..3 ms; from CLK_IN 100..200 periods, plus the loop */
 #define CS2000_TIMEOUT_REF	250
 #define CS2000_TIMEOUT_CLKIN(hz)	(1000 + 300000 / max(hz, 300u))
@@ -603,8 +644,120 @@ static unsigned int aes42hat_nominal(long long hz)
 
 /* --- clock management -------------------------------------------------- */
 
-/* Internal clock: CS2000 from the reference, rate set by the caller. */
-static int aes42hat_set_internal(struct aes42hat *hat, unsigned int rate)
+/* Stop the host's clock on RCLK and return the pin to an input. */
+static void aes42hat_gpclk_off(struct aes42hat *hat)
+{
+	if (!hat->gpclk_on)
+		return;
+	pinctrl_select_state(hat->pinctrl, hat->pins_default);
+	clk_disable_unprepare(hat->gpclk);
+	hat->gpclk_on = false;
+}
+
+/*
+ * Set up the host's clock for MCLK, without enabling it. For clk_i2s, the RP1
+ * clock driver picks the lowest VCO frequency from 800 MHz on that divides
+ * down to the rate with integers. Doubling it roughly halves the jitter
+ * (measured 2026-12-23); GPCLK0 divides by 2 then. Its divider is set
+ * while the crystal is its parent: asked for MCLK itself, the clock driver may
+ * choose pll_sys with a fractional divider (exact for 16.384 MHz), which has
+ * a lot of jitter.
+ */
+static int aes42hat_host_mclk_rate(struct aes42hat *hat, unsigned int mclk)
+{
+	unsigned int div = 2 * mclk <= AES42HAT_I2SCLK_MAX ? 2 : 1;
+	unsigned long hz;
+	int ret;
+
+	ret = clk_set_rate(hat->mclk_i2s, mclk);
+	if (!ret && div == 2)
+		ret = clk_set_rate(hat->mclk_pll, 2 * clk_get_rate(hat->mclk_pll));
+	if (!ret)
+		ret = clk_set_rate(hat->mclk_gp, AES42HAT_XOSC_HZ / div);
+	if (!ret)
+		ret = clk_set_parent(hat->mclk_gp, hat->mclk_i2s);
+	if (ret)
+		return ret;
+	hz = clk_get_rate(hat->mclk_gp);
+	if (!clk_is_match(clk_get_parent(hat->mclk_gp), hat->mclk_i2s) ||
+	    abs((long)hz - (long)mclk) > mclk / 1000000) {
+		dev_warn(&hat->ctl->dev, "host clock gives %lu Hz instead of %u Hz\n", hz, mclk);
+		return -ERANGE;
+	}
+	return 0;
+}
+
+/*
+ * MCLK back to the CS2000, which has to be set up already: release the pin
+ * first, then switch CLK_OUT on. Also makes sure of CLK_OUT if the host
+ * doesn't drive MCLK (e.g. left off by a crash).
+ */
+static int aes42hat_host_mclk_off(struct aes42hat *hat)
+{
+	int ret;
+
+	if (hat->mclk_on) {
+		ret = pinctrl_select_state(hat->pinctrl, hat->pins_default);
+		if (ret)	/* still driving: CLK_OUT must stay off */
+			return ret;
+		clk_rate_exclusive_put(hat->mclk_gp);
+		clk_disable_unprepare(hat->mclk_gp);
+		hat->mclk_on = false;
+	}
+	return cs2000_output(hat, true);
+}
+
+/*
+ * MCLK from the host: CLK_OUT of the CS2000 off, verified, before the pin
+ * drives. On an error, the host doesn't drive, and MCLK may be off: the caller
+ * falls back to the CS2000. At a change of the rate, MCLK pauses.
+ */
+static int aes42hat_host_mclk_on(struct aes42hat *hat, unsigned int mclk)
+{
+	int ret;
+
+	if (!host_mclk || !hat->pins_mclk)
+		return -ENODEV;
+	if (hat->mclk_on) {
+		ret = pinctrl_select_state(hat->pinctrl, hat->pins_default);
+		if (ret)
+			return ret;
+		clk_rate_exclusive_put(hat->mclk_gp);
+		clk_disable_unprepare(hat->mclk_gp);
+		hat->mclk_on = false;
+	} else if (__clk_is_enabled(hat->mclk_i2s)) {
+		return -EBUSY;		/* clock of an I2S interface of the host */
+	}
+	aes42hat_gpclk_off(hat);	/* RCLK isn't needed; the pin state covers both pins */
+	ret = aes42hat_host_mclk_rate(hat, mclk);
+	if (ret)
+		return ret;
+	ret = clk_rate_exclusive_get(hat->mclk_gp);	/* nobody else changes the PLL */
+	if (ret)
+		return ret;
+	ret = clk_prepare_enable(hat->mclk_gp);
+	if (ret)
+		goto unprotect;
+	ret = cs2000_output(hat, false);
+	if (ret)
+		goto disable;
+	ret = pinctrl_select_state(hat->pinctrl, hat->pins_mclk);
+	if (ret) {
+		pinctrl_select_state(hat->pinctrl, hat->pins_default);
+		goto disable;
+	}
+	hat->mclk_on = true;
+	return 0;
+
+disable:
+	clk_disable_unprepare(hat->mclk_gp);
+unprotect:
+	clk_rate_exclusive_put(hat->mclk_gp);
+	return ret;
+}
+
+/* MCLK from the CS2000 and its reference, rate set by the caller. */
+static int aes42hat_set_reference(struct aes42hat *hat, unsigned int rate)
 {
 	unsigned int mclk = rate * rate_mult(rate);
 	u8 factor = rate_factor(rate);
@@ -617,6 +770,8 @@ static int aes42hat_set_internal(struct aes42hat *hat, unsigned int rate)
 		return ret;
 	}
 	ret = cs2000_setup(hat, mclk, 0, 1, 0, CS2000_TIMEOUT_REF);
+	if (!ret)
+		ret = aes42hat_host_mclk_off(hat);
 	if (ret) {
 		dev_err(dev, "clock synthesizer: MCLK %u Hz failed: %d\n", mclk, ret);
 		hat->mclk = 0;
@@ -625,9 +780,42 @@ static int aes42hat_set_internal(struct aes42hat *hat, unsigned int rate)
 	hat->rate = rate;
 	hat->mclk = mclk;
 	hat->factor = factor;
-	dev_dbg(dev, "internal %u Hz: MCLK %u Hz, rate factor %u\n", rate, mclk, factor);
+	dev_dbg(dev, "reference, %u Hz: MCLK %u Hz, rate factor %u\n", rate, mclk, factor);
 	aes42hat_cs_sync(hat);
 	return 0;
+}
+
+/* MCLK from the host, for Internal and PTP; -ENODEV if it can't provide it */
+static int aes42hat_set_host(struct aes42hat *hat, unsigned int rate)
+{
+	unsigned int mclk = rate * rate_mult(rate);
+	u8 factor = rate_factor(rate);
+	struct device *dev = &hat->ctl->dev;
+	int ret;
+
+	if (!host_mclk || !hat->pins_mclk)
+		return -ENODEV;
+	ret = ctl_set_clock(hat, factor, mclk);
+	if (!ret)
+		ret = aes42hat_host_mclk_on(hat, mclk);
+	if (ret) {
+		dev_warn(dev, "no MCLK of %u Hz from the host (%d), using the clock synthesizer\n",
+			 mclk, ret);
+		hat->mclk = 0;
+		return ret;
+	}
+	hat->rate = rate;
+	hat->mclk = mclk;
+	hat->factor = factor;
+	dev_dbg(dev, "host, %u Hz: MCLK %u Hz, rate factor %u\n", rate, mclk, factor);
+	aes42hat_cs_sync(hat);
+	return 0;
+}
+
+/* Internal clock: from the host if it can, else from the CS2000 */
+static int aes42hat_set_internal(struct aes42hat *hat, unsigned int rate)
+{
+	return aes42hat_set_host(hat, rate) ? aes42hat_set_reference(hat, rate) : 0;
 }
 
 /*
@@ -646,9 +834,9 @@ static int aes42hat_lock_external(struct aes42hat *hat, enum aes42hat_source src
 
 	if (src == SRC_WORDCLOCK && !hat->wien)
 		return -ENODEV;
-	/* Measure against the reference: start from the internal clock */
+	/* Measure against the reference; from here on, MCLK comes from the CS2000 */
 	if (!resume) {
-		ret = aes42hat_set_internal(hat, hat->rate ?: 48000);
+		ret = aes42hat_set_reference(hat, hat->rate ?: 48000);
 		if (ret)
 			return ret;
 	}
@@ -782,27 +970,17 @@ static void aes42hat_watch_source(struct aes42hat *hat, bool window)
 	dev_info_ratelimited(dev, "%s: locking to it again failed: %d\n",
 			     aes42hat_source_texts[hat->source], ret);
 	if (!hat->streams)	/* the rate may have been changed */
-		aes42hat_set_internal(hat, hat->rate);
+		aes42hat_set_reference(hat, hat->rate);
 	aes42hat_hold(hat);
 	hat->hold_windows = min(2 * hat->hold_windows, AES42HAT_HOLD_MAX);
 }
 
-/* Stop the host's clock on RCLK and return the pin to an input. */
-static void aes42hat_gpclk_off(struct aes42hat *hat)
-{
-	if (!hat->gpclk_on)
-		return;
-	pinctrl_select_state(hat->pinctrl, hat->pins_default);
-	clk_disable_unprepare(hat->gpclk);
-	hat->gpclk_on = false;
-}
-
 /*
- * PTP: the host's clock (GPCLK2 on the Pi) drives RCLK at the sampling rate,
- * and the CS2000 locks MCLK to it (hybrid PLL mode, MCLK = 512, 256 or 128
- * times RCLK). A user space servo (aes42hat-ptpd) steers that clock to PTP
- * time; the driver only sets it up for the nominal rate. Called with
- * hat->lock held.
+ * PTP: MCLK comes from the host if it can provide it. Else the host's clock
+ * GPCLK2 drives RCLK at the sampling rate, and the CS2000 locks MCLK to it
+ * (hybrid PLL mode, MCLK = 512, 256 or 128 times RCLK). A user space servo
+ * (aes42hat-ptpd) steers the host's audio PLL or GPCLK2 to PTP time; the driver
+ * only sets them up for the nominal rate. Called with hat->lock held.
  */
 static int aes42hat_set_ptp(struct aes42hat *hat, unsigned int rate)
 {
@@ -811,10 +989,19 @@ static int aes42hat_set_ptp(struct aes42hat *hat, unsigned int rate)
 	struct device *dev = &hat->ctl->dev;
 	int ret;
 
-	if (!hat->gpclk || !hat->pins_gpclk)
-		return -ENODEV;
 	/* never two drivers on RCLK: receivers and word clock input off first */
 	ret = ctl_select_rclk(hat, -1, false);
+	if (ret)
+		return ret;
+	if (!aes42hat_set_host(hat, rate)) {
+		dev_info(dev, "PTP: %u Hz, MCLK %lu Hz from the host\n",
+			 rate, clk_get_rate(hat->mclk_gp));
+		return 0;
+	}
+	if (!hat->gpclk || !hat->pins_gpclk)
+		return -ENODEV;
+	/* the pin state for GPCLK2 releases MCLK: hand it over properly before */
+	ret = aes42hat_host_mclk_off(hat);
 	if (ret)
 		return ret;
 	ret = clk_set_rate(hat->gpclk, rate);
@@ -995,7 +1182,7 @@ static int aes42hat_rate_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
 static int aes42hat_locked_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
 {
 	struct aes42hat *hat = kctl_hat(kcontrol);
-	int ret = cs2000_locked(hat);
+	int ret = READ_ONCE(hat->mclk_on) ? 1 : cs2000_locked(hat);
 
 	if (ret < 0)
 		return ret;
@@ -1004,6 +1191,19 @@ static int aes42hat_locked_get(struct snd_kcontrol *kcontrol, struct snd_ctl_ele
 	return 0;
 }
 
+/* "Master Clock": what drives MCLK; aes42hat-ptpd steers accordingly */
+static const char * const aes42hat_mclk_texts[] = { "CS2000", "Host" };
+
+static int aes42hat_mclk_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *uinfo)
+{
+	return snd_ctl_enum_info(uinfo, 1, ARRAY_SIZE(aes42hat_mclk_texts), aes42hat_mclk_texts);
+}
+
+static int aes42hat_mclk_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *uc)
+{
+	uc->value.enumerated.item[0] = READ_ONCE(kctl_hat(kcontrol)->mclk_on);
+	return 0;
+}
 
 /* --- channel controls ------------------------------------------------------ */
 
@@ -2401,6 +2601,13 @@ static const struct snd_kcontrol_new aes42hat_controls[] = {
 		.info = aes42hat_rate_info,
 		.get = aes42hat_rate_get,
 	},
+	{
+		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
+		.name = "Master Clock",
+		.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
+		.info = aes42hat_mclk_info,
+		.get = aes42hat_mclk_get,
+	},
 	AES42HAT_CHANNEL_CONTROLS(0, "A"),
 	AES42HAT_CHANNEL_CONTROLS(1, "B"),
 	AES42HAT_CHANNEL_CONTROLS(2, "C"),
@@ -2528,6 +2735,33 @@ static void aes42hat_gpclk_off_action(void *data)
 	aes42hat_gpclk_off(data);
 }
 
+/* At unbind, MCLK goes on from the CS2000 (needs it, so before its removal) */
+static void aes42hat_host_mclk_action(void *data)
+{
+	struct aes42hat *hat = data;
+
+	if (!hat->mclk_on)
+		return;
+	if (cs2000_setup(hat, hat->mclk ?: 512 * 48000, 0, 1, 0, CS2000_TIMEOUT_REF) ||
+	    aes42hat_host_mclk_off(hat))
+		dev_warn(&hat->ctl->dev, "clock synthesizer didn't take over MCLK\n");
+}
+
+/* The clocks for MCLK from the host: all of them, or none is used */
+static int aes42hat_get_mclk(struct device *dev, struct aes42hat *hat)
+{
+	hat->mclk_gp = devm_clk_get_optional(dev, "mclk");
+	if (IS_ERR(hat->mclk_gp))
+		return dev_err_probe(dev, PTR_ERR(hat->mclk_gp), "host clock for MCLK\n");
+	hat->mclk_i2s = devm_clk_get_optional(dev, "mclk-i2s");
+	if (IS_ERR(hat->mclk_i2s))
+		return dev_err_probe(dev, PTR_ERR(hat->mclk_i2s), "parent of the host clock for MCLK\n");
+	hat->mclk_pll = devm_clk_get_optional(dev, "mclk-pll");
+	if (IS_ERR(hat->mclk_pll))
+		return dev_err_probe(dev, PTR_ERR(hat->mclk_pll), "PLL of the host clock for MCLK\n");
+	return 0;
+}
+
 static int aes42hat_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -2550,6 +2784,9 @@ static int aes42hat_probe(struct i2c_client *client)
 	hat->gpclk = devm_clk_get_optional(dev, "gpclk");
 	if (IS_ERR(hat->gpclk))
 		return dev_err_probe(dev, PTR_ERR(hat->gpclk), "host clock for RCLK\n");
+	ret = aes42hat_get_mclk(dev, hat);
+	if (ret)
+		return ret;
 	hat->pinctrl = devm_pinctrl_get(dev);
 	if (!IS_ERR(hat->pinctrl)) {
 		/* Own state names: ASoC selects "default" whenever a stream opens */
@@ -2559,6 +2796,10 @@ static int aes42hat_probe(struct i2c_client *client)
 			hat->pins_default = hat->pins_gpclk = NULL;
 		else
 			pinctrl_select_state(hat->pinctrl, hat->pins_default);
+		hat->pins_mclk = pinctrl_lookup_state(hat->pinctrl, "mclk-gpclk");
+		if (IS_ERR(hat->pins_mclk) || !hat->pins_default ||
+		    !hat->mclk_gp || !hat->mclk_i2s || !hat->mclk_pll)
+			hat->pins_mclk = NULL;
 	} else {
 		hat->pinctrl = NULL;
 	}
@@ -2596,6 +2837,9 @@ static int aes42hat_probe(struct i2c_client *client)
 	ret = i2c_smbus_read_byte_data(hat->cs2000, 0x01);	/* device ID and revision */
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "clock synthesizer not responding\n");
+	ret = devm_add_action_or_reset(dev, aes42hat_host_mclk_action, hat);
+	if (ret)
+		return ret;
 
 	for (i = 0; i < AES42HAT_CHANNELS; i++)
 		hat->remote_done[i] = jiffies;
