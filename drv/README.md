@@ -326,6 +326,9 @@ belongs in the plugin.
 
 ## Open points
 
+- TODO: with an AES input as clock source, MCLK can drift by about 0.3 ppm, so that
+  frequency lock comes and goes and `Transparent` slips a sample in about 70 s. To be
+  revisited with a CS2500, see "Phase drift in hybrid mode" in [hw/TODO.md](../hw/TODO.md).
 - At 96 kHz the PTP servo locks the frequency but the phase error does not
   settle (30..50 µs rms).
 - CPU load on the Pi disturbs the PTP servo: about 200 ns rms phase error when

@@ -3,7 +3,7 @@
 Open points and ideas for the next hardware revision, collected from bench
 measurements on rev 0.2. Known errors of a released revision belong in
 [ERRATA.md](ERRATA.md); this list holds what is still to be decided or tried.
-State: 2026-12-21.
+State: 2026-12-23.
 
 ## Clock synthesizer
 
@@ -24,15 +24,37 @@ State: 2026-12-21.
   operation.
 - **CS2000 is obsolete; evaluate the CS2500 on one prototype** and compare:
   - ratio changes during operation (Unlock, phase disturbance);
-  - phase exactness in hybrid mode with exact ratios. CS2000: RXCKO /8
-    (3.072 MHz) is phase-locked within ±0.0002 ppm, while /1, /2 and /4 keep a
-    residual offset of +0.015..+0.03 ppm, i.e. one slipped sample every 10 to 25
-    minutes at 48 kHz;
+  - phase exactness in hybrid mode with exact ratios, see "Phase drift in
+    hybrid mode" below;
   - lower frequency limit of CLK_IN. CS2000: locks down to 16.6 Hz, not at
     15.6 Hz (datasheet: 50 Hz);
   - Unlock indicator when CLK_IN is missing or unsuitable. CS2000: still
     reports "locked" below its lower limit, and with CLK_IN missing while it
     falls back to the static ratio.
+- **TODO: phase drift in hybrid mode.** Repeat this with a CS2500 to see if the
+  problem persists. Locked to an AES input (RXCKO of A, source ATS-2, 48 kHz), the
+  CS2000's MCLK sometimes runs slightly faster than the exact ratio:
+
+  | Measured | RXCKO divider | Drift of MCLK |
+  |---|---|---|
+  | 2026-12-21, morning | /8 | +0.27..+0.43 ppm |
+  | 2026-12-21, afternoon | /8 | +0.0001 ±0.0002 ppm over 5 minutes, i.e. phase-locked |
+  | 2026-12-21, afternoon | /1, /2, /4 | +0.015..+0.03 ppm |
+  | 2026-12-23 | /1, /2, /4, /8 | mostly +0.1..+0.5 ppm, in irregular steps, always in the same direction |
+
+  What makes the difference is unknown; on 2026-12-23, the ATS-2 marked its samples as
+  invalid, with its jitter switched off. So first repeat the measurement of 2026-12-21
+  with the CS2000, with and without that mark, then compare the CS2500 under the same conditions.
+  - Effect at 0.3 ppm: one sample slips in about 70 s with the SRC bypassed
+    (`Capture Path` = `Transparent`), and with `Auto`, frequency lock comes and goes.
+    With the SRC in the path there is none.
+  - Not the cause: the receiver (RXCKO matches the received frames within about
+    0.1 ppm). No remedy: ClkIn_BW 1..128 Hz, 12.20 or 20.12 format, R-Mod, manual
+    source selection.
+  - The ratio can't be trimmed in hybrid mode either: every change, even by 1 LSB,
+    unlocks for 2..5 ms and moves the phase by about 7.5 frames.
+  - If it persists: put GPCLK2 on RCLK also for AES sources, and steer it by the
+    phase of the AES input, as `aes42hat-ptpd` does for PTP.
 - **THAT7200** as a further option, if it is ever released.
 
 ## PPS input for the controller (not decided)
