@@ -146,3 +146,70 @@ Notes on the path:
   successor accepts higher CLK_IN rates.
 - **Weak sources.** The CM5 SYNC_OUT can't drive the 75 Ω termination
   (R96 || R97).
+
+## Standalone operation without a Pi (idea)
+
+Goal: use the card as a power supply for up to 4 microphones, without a Pi. A
+jumper on the SWD header J8 selects the configuration. Nothing of this is
+implemented or tested yet, except where noted.
+
+### Selection by jumper on J8
+
+J8 has SWCLK on pin 1, ground on pin 2 and SWDIO on pin 3, so a jumper fits on
+1-2 or 2-3: two configurations, plus "none".
+
+- The CPU can read both pins while they keep their debug function (UM11607,
+  section 13.5; checked on rev 0.2: PIN0 shows the level of SWCLK while the
+  probe uses it). Without the jumper, debugging works as before.
+- The firmware must enable the pull-ups: they are off after its start (IOCON
+  of PIO0_2 and PIO0_3 reads 0xA0), although UM11607 calls the pins pulled up.
+- Read the pins once after reset, and require a steady low (e.g. 100 ms). Never
+  drive them or turn off the debug function.
+- To be checked: whether an idle debug probe holds one of the lines low and
+  looks like a jumper.
+- With a Pi, the setting only applies until the driver writes its own.
+
+### Configurations
+
+1. **Power supply:** phantom power on and direct loopback from the line input
+   (EXTLOOP = 3) on all channels. The signal passes unchanged, including
+   channel status and user data; the microphones run on their own clocks. This
+   should need neither MCLK nor I2C. To be checked: whether the SRC4392 accepts
+   its settings through SPI without MCLK.
+2. **Power supply and synchronizer:** phantom power on, loopback from after
+   the SRC (EXTLOOP = 1) on all channels, with automatic bypass of the SRC, and
+   mode 2 synchronization. The local clock follows the wordclock input, or is
+   generated locally at 48 kHz if there is none. This needs in the firmware:
+   - I2C controller mode, to configure the CS2000. Its automatic source
+     selection changes between CLK_IN and a second, fixed ratio by itself.
+   - Measuring the wordclock and setting the ratio for the rates other than
+     48 kHz.
+   - The decision when to bypass the SRC, which the Linux driver takes today,
+     and only for the path to the Pi. For the output, the transmitter has to
+     change between SRC and receiver (EXTLOOP 1 and 2).
+   - Channel status for the output; the user data of the microphone is lost
+     unless it is copied.
+
+   Mode 2 synchronization only works for microphones set to the local rate;
+   the others go through the SRC.
+
+### Changes to the hardware
+
+1. **U4 enable:** EN1 and EN2 are on +3.3VP, which comes from the Pi. Enable U4
+   without the Pi, but without feeding 5 V into +3.3VP. The enable inputs
+   themselves tolerate 5 V (PAM2306: up to VIN + 0.3 V).
+2. **~RESET:** R5 pulls it low, so without a Pi the controller and the SRC4392
+   stay in reset. Release it without the Pi, with a delay after power-up.
+3. **SDA and SCL:** the board has no pull-ups and relies on those of the Pi.
+   Add some to +3.3V, weak enough to work in parallel with the Pi's.
+4. **~WIEN:** goes only to the Pi and floats without it. Add a pull-down, so
+   that the wordclock input is enabled.
+5. **J8:** label the two jumper positions.
+
+Rev 0.2 could be tried with a plug on the Pi header: 5 V supply, +3.3VP
+(pin 1) to 5 V, ~RESET (pin 32) through 2k2 to 5 V (about 3.2 V with R5; the
+SRC4392 allows VIO + 0.3 V). Check first that U3 (AT24CS32), which is also on
++3.3VP, tolerates 5 V. **Never connect +3.3VP to 5 V with a Pi fitted: this
+would put 5 V on its 3.3 V supply.** Configuration 2 additionally needs ~WIEN
+(pin 29) to ground, and pull-ups from SDA and SCL to the board's own +3.3V, not
+to +3.3VP.
