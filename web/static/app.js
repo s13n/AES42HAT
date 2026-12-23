@@ -203,8 +203,10 @@ function render(numid, force = false) {
   if (/^AES . Signal$/.test(c.name)) renderRx(LETTERS.indexOf(c.name[4]));
   if (/^AES . (Signal|User Data)$/.test(c.name)) renderUdButton(LETTERS.indexOf(c.name[4]));
   if (/^IEC958 (Right )?Playback Default$|^IEC958 Subchannel Link Playback Switch$/.test(c.name)) renderTxCh(c.index);
+  if (/^AES . (Mic Sync Switch|Signal|Deviation)$/.test(c.name)) renderSync(LETTERS.indexOf(c.name[4]));
+  if (c.name === "IEC958 Capture Default") renderSync(c.index);
   if (c.name === "Sample Rate") {
-    LETTERS.forEach((_, i) => renderRx(i));
+    LETTERS.forEach((_, i) => { renderRx(i); renderSync(i); });
     renderTxCommon();
   }
   renderRaw(c);
@@ -215,6 +217,33 @@ function sampleRateHz() {
   const t = c?.items?.[c.value?.[0]] ?? "";
   const m = t.match(/^([\d.]+) kHz$/);
   return m ? parseFloat(m[1]) * 1000 : 0;
+}
+
+// The sampling rate the input indicates in its channel status ("48 kHz")
+const micRate = ch => AES3.decode(AES3.fromHex(ctl("IEC958 Capture Default", ch)?.value))?.fs;
+
+// Why the microphone's rate rules out mode 2 synchronization, "" if it doesn't
+// or isn't known. The deviation alone won't do: an input at half the card's
+// rate measures as 0 ppm, because the controller takes every other block for
+// missed. At its limits (±327.67 ppm), or invalid (-32768) despite a signal, as
+// at four times the card's rate, the rates differ in any case.
+function rateMismatch(ch) {
+  const L = LETTERS[ch], card = Math.round(sampleRateHz());
+  if (!ctl(`AES ${L} Signal`)?.value?.[0]) return "";
+  const text = micRate(ch), mic = Math.round(parseFloat(text) * 1000);     // NaN: not indicated
+  if (card && mic && mic !== card) return `mic at ${text}`;
+  return Math.abs(ctl(`AES ${L} Deviation`)?.value?.[0] ?? 0) >= 32767 ? "other mic rate" : "";
+}
+
+// Mode 2 synchronization is only offered at the card's sampling rate. If it is
+// on already, it can still be switched off.
+function renderSync(ch) {
+  const c = ctl(`AES ${LETTERS[ch]} Mic Sync Switch`), el = c && $(`input[data-numid="${c.numid}"]`);
+  if (!el) return;
+  const why = rateMismatch(ch), on = !!c.value?.[0], note = $(".syncnote", el.closest("dd"));
+  el.disabled = readOnly || !c.access.write || (!!why && !on);
+  note.innerHTML = !why ? "" : lamp(on ? "warn" : "off", why);
+  note.title = why ? "Synchronization needs the microphone to be set to the card's sampling rate." : "";
 }
 
 const csRows = (b, fs, extra = "") => AES3.rows(AES3.decode(b), fs).map(([k, v, s]) =>
@@ -337,8 +366,6 @@ function renderUd(error = "") {
 
 const UD_CONFIRM_MS = 3000;
 const remoteSet = LETTERS.map(() => ({}));      // per channel: command byte -> data byte last sent
-
-const micRate = ch => AES3.decode(AES3.fromHex(ctl("IEC958 Capture Default", ch)?.value))?.fs;
 
 // the value of a setting, or null if unknown
 function settingValue(s, status) {

@@ -33,6 +33,15 @@ playback" (internal loopback) records the channel's own playback signal instead 
 input. Both can be switched while audio is running. They need a driver with the
 controls `AES x Transmit Source` and `AES x Internal Loopback Switch`.
 
+"Mic sync (mode 2)" is only offered while the microphone runs at the card's
+sampling rate, as it can't be synchronized otherwise. If the rate in the
+received channel status differs from `Sample Rate`, or the deviation is at the
+limit of its range (±327.67 ppm) or invalid despite a signal, the switch is disabled and the reason is shown
+next to it. If synchronization is on already, a warning appears instead and it
+can still be switched off; the page doesn't switch it off by itself, as the
+card's rate can change with every stream. Without a signal the switch stays
+available.
+
 The received channel status is shown once while both subchannels agree, else
 for left and right.
 
